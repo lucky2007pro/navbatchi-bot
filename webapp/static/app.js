@@ -5,8 +5,11 @@ if (tg) {
   try {
     tg.ready();
     tg.expand();
-    if (tg.setHeaderColor && tg.themeParams?.bg_color) {
-      tg.setHeaderColor(tg.themeParams.bg_color);
+    if (tg.setHeaderColor) {
+      tg.setHeaderColor("#0B0C0E");
+    }
+    if (tg.setBackgroundColor) {
+      tg.setBackgroundColor("#0B0C0E");
     }
   } catch (e) {
     console.error("Telegram WebApp initsializatsiya xatosi:", e);
@@ -87,7 +90,7 @@ async function loadAllData() {
   const parsedChatId = rawChatId ? Number(rawChatId) : NaN;
   if (!rawChatId || Number.isNaN(parsedChatId) || parsedChatId >= 0) {
     showError(
-      "Faqat guruhlar uchun 🔒",
+      "Faqat guruhlar uchun",
       "Smart Kvartira Web App shaxsiy chatda ishlamaydi. Iltimos, bot qo'shilgan Telegram guruhiga kiring va /webapp tugmasini bosing."
     );
     return;
@@ -176,10 +179,10 @@ function renderHeader() {
 
   const roleBadge = document.getElementById("role-badge");
   if (appState.isAdmin) {
-    roleBadge.textContent = "👑 Admin";
+    roleBadge.textContent = "Admin";
     roleBadge.className = "badge badge-admin";
   } else {
-    roleBadge.textContent = "👤 A'zo";
+    roleBadge.textContent = "A'zo";
     roleBadge.className = "badge badge-member";
   }
 
@@ -193,17 +196,29 @@ function renderHeader() {
   }
 }
 
+function getInitials(name) {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
 function renderCurrentDuty() {
   const currentMember = appState.currentDuty;
+  const avatarEl = document.getElementById("duty-avatar");
   const nameEl = document.getElementById("duty-name");
   const userEl = document.getElementById("duty-username");
   const timeEl = document.getElementById("duty-time-val");
   const tasksEl = document.getElementById("duty-tasks-val");
 
   if (currentMember) {
+    if (avatarEl) avatarEl.textContent = getInitials(currentMember.name);
     nameEl.textContent = currentMember.name || "Nomsiz";
     userEl.textContent = currentMember.username ? `@${currentMember.username}` : "Username yo'q";
   } else {
+    if (avatarEl) {
+      avatarEl.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 1 0-16 0"/></svg>`;
+    }
     nameEl.textContent = "Hozircha belgilanmagan";
     userEl.textContent = "Navbatchilar ro'yxatini to'ldiring";
   }
@@ -381,7 +396,7 @@ function renderFinance() {
         subtitle: tx.note ? `${escapeHtml(tx.note)} • ${tx.created_at || ""}` : (tx.created_at || ""),
         amount: Math.abs(tx.amount),
         rawTime: tx.created_at || "",
-        badge: `<span class="tx-badge income">📥 Kirim</span>`,
+        badge: `<span class="tx-badge income">Kirim</span>`,
         amountHtml: `<span class="tx-amount-tag income">+${Math.abs(tx.amount).toLocaleString()} so'm</span>`,
       });
     } else if (tx.type === "withdrawal") {
@@ -393,7 +408,7 @@ function renderFinance() {
         subtitle: tx.note ? `${escapeHtml(tx.note)} • ${tx.created_at || ""}` : (tx.created_at || ""),
         amount: Math.abs(tx.amount),
         rawTime: tx.created_at || "",
-        badge: `<span class="tx-badge withdrawal">💸 Chiqim</span>`,
+        badge: `<span class="tx-badge withdrawal">Chiqim</span>`,
         amountHtml: `<span class="tx-amount-tag withdrawal">-${Math.abs(tx.amount).toLocaleString()} so'm</span>`,
       });
     } else if (tx.type === "reset") {
@@ -405,7 +420,7 @@ function renderFinance() {
         subtitle: `${escapeHtml(tx.note || "")} • ${tx.created_at || ""}`,
         amount: 0,
         rawTime: tx.created_at || "",
-        badge: `<span class="tx-badge reset">🔄 0 qilindi</span>`,
+        badge: `<span class="tx-badge reset">Nollandi</span>`,
         amountHtml: `<span class="tx-amount-tag reset">0 so'm</span>`,
       });
     }
@@ -419,10 +434,10 @@ function renderFinance() {
       kind: "expense",
       type: "expense",
       title: escapeHtml(exp.title),
-      subtitle: `${escapeHtml(exp.paid_by)} (${isFund ? "💰 Kassadan" : "👤 Shaxsiy"}) • ${exp.created_at || ""}`,
+      subtitle: `${escapeHtml(exp.paid_by)} (${isFund ? "Kassadan" : "Shaxsiy"}) • ${exp.created_at || ""}`,
       amount: exp.amount,
       rawTime: exp.created_at || "",
-      badge: `<span class="tx-badge expense">🛒 ${escapeHtml(exp.category || "Xarajat")}</span>`,
+      badge: `<span class="tx-badge expense">${escapeHtml(exp.category || "Xarajat")}</span>`,
       amountHtml: `<span class="tx-amount-tag expense">-${Number(exp.amount).toLocaleString()} so'm</span>`,
     });
   });
@@ -449,25 +464,27 @@ function renderFinance() {
     return;
   }
 
+  const trashSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
+
   items.forEach((item) => {
     const el = document.createElement("div");
     el.className = "list-item";
 
     const deleteBtn = item.kind === "fund"
-      ? `<button class="btn btn-icon btn-delete" onclick="deleteFundTx(${item.id})" title="O'chirish">🗑️</button>`
-      : `<button class="btn btn-icon btn-delete" onclick="deleteExpenseItem(${item.id})" title="O'chirish">🗑️</button>`;
+      ? `<button class="btn btn-icon btn-delete" onclick="deleteFundTx(${item.id})" title="O'chirish">${trashSvg}</button>`
+      : `<button class="btn btn-icon btn-delete" onclick="deleteExpenseItem(${item.id})" title="O'chirish">${trashSvg}</button>`;
 
     el.innerHTML = `
       <div class="item-left">
         <div class="item-info">
-          <div class="item-title" style="display:flex; align-items:center; gap:6px;">
+          <div class="item-title">
             ${item.badge}
             <span>${item.title}</span>
           </div>
           <div class="item-subtitle">${item.subtitle}</div>
         </div>
       </div>
-      <div style="display:flex; align-items:center; gap:8px;">
+      <div class="item-actions">
         ${item.amountHtml}
         ${deleteBtn}
       </div>
@@ -501,7 +518,7 @@ function renderRent() {
 
     const isPaid = m.is_paid;
     const btnClass = isPaid ? "status-btn paid" : "status-btn unpaid";
-    const btnText = isPaid ? "✅ To'langan" : "⏳ To'lanmagan";
+    const btnText = isPaid ? "To'langan" : "To'lanmagan";
 
     item.innerHTML = `
       <div class="item-left">
@@ -576,7 +593,7 @@ function populateMemberSelects() {
   if (incomeSelect) incomeSelect.innerHTML = "";
   if (withdrawalSelect) withdrawalSelect.innerHTML = "";
   if (resetSelect) resetSelect.innerHTML = "";
-  if (expenseSelect) expenseSelect.innerHTML = `<option value="Kassa">💰 Umumiy Kassa</option>`;
+  if (expenseSelect) expenseSelect.innerHTML = `<option value="Kassa">Umumiy kassa</option>`;
 
   const sourceMembers = appState.members.length > 0 ? appState.members : [{ name: "Xonadosh" }];
 
@@ -1027,7 +1044,7 @@ document.getElementById("btn-clear-bought").addEventListener("click", async () =
 });
 
 // 6. Navbatchilik boshqaruvi va darhol saqlash yordamchisi
-async function persistGroupData(toastMessage = "✅ Saqlandi!") {
+async function persistGroupData(toastMessage = "Saqlandi!") {
   if (!appState.isAdmin) return;
   const notifyTime = document.getElementById("setting-notify-time")?.value || appState.group?.notify_time || "08:00";
   const selectedRadio = document.querySelector('input[name="work_days"]:checked');
@@ -1061,7 +1078,7 @@ async function persistGroupData(toastMessage = "✅ Saqlandi!") {
     if (toastMessage) showToast(toastMessage, "success");
     await loadAllData();
   } catch (err) {
-    showToast(`❌ ${err.message}`, "error");
+    showToast(err.message, "error");
   }
 }
 
@@ -1074,7 +1091,7 @@ window.moveMember = async function (index, direction) {
   appState.members[index] = appState.members[newIndex];
   appState.members[newIndex] = temp;
   renderMembers();
-  await persistGroupData("✅ Tartib saqlandi!");
+  await persistGroupData("Tartib saqlandi!");
 };
 
 window.deleteMember = async function (index) {
@@ -1082,14 +1099,14 @@ window.deleteMember = async function (index) {
   if (!confirm("Ushbu a'zoni o'chirmoqchimisiz?")) return;
   appState.members.splice(index, 1);
   renderMembers();
-  await persistGroupData("✅ A'zo o'chirildi!");
+  await persistGroupData("A'zo o'chirildi!");
 };
 
 window.deleteTask = async function (index) {
   triggerHaptic("warning");
   appState.tasks.splice(index, 1);
   renderTasks();
-  await persistGroupData("✅ Vazifa o'chirildi!");
+  await persistGroupData("Vazifa o'chirildi!");
 };
 
 const handleNextDutyAdvance = async () => {
@@ -1144,7 +1161,7 @@ document.getElementById("btn-confirm-add-member").addEventListener("click", asyn
   renderMembers();
   populateMemberSelects();
   triggerHaptic("success");
-  await persistGroupData("✅ A'zo qo'shildi va saqlandi!");
+  await persistGroupData("A'zo qo'shildi va saqlandi!");
 });
 
 document.getElementById("btn-confirm-add-task").addEventListener("click", async () => {
@@ -1158,7 +1175,7 @@ document.getElementById("btn-confirm-add-task").addEventListener("click", async 
   closeModals();
   renderTasks();
   triggerHaptic("success");
-  await persistGroupData("✅ Vazifa qo'shildi va saqlandi!");
+  await persistGroupData("Vazifa qo'shildi va saqlandi!");
 });
 
 // Sozlamalarni saqlash
@@ -1183,9 +1200,9 @@ document.getElementById("btn-save").addEventListener("click", async () => {
   };
 
   const saveBtn = document.getElementById("btn-save");
-  const originalText = saveBtn.textContent;
+  const originalHtml = saveBtn.innerHTML;
   saveBtn.disabled = true;
-  saveBtn.textContent = "⏳ Saqlanmoqda...";
+  saveBtn.textContent = "Saqlanmoqda...";
 
   try {
     const headers = { "Content-Type": "application/json" };
@@ -1199,13 +1216,13 @@ document.getElementById("btn-save").addEventListener("click", async () => {
     const data = await res.json();
     if (!res.ok || !data.success) throw new Error(data.error || "Saqlashda xatolik");
 
-    showToast("✅ Barcha o'zgarishlar saqlandi!", "success");
+    showToast("Barcha o'zgarishlar saqlandi!", "success");
     await loadAllData();
   } catch (err) {
-    showToast(`❌ ${err.message}`, "error");
+    showToast(err.message, "error");
   } finally {
     saveBtn.disabled = false;
-    saveBtn.textContent = originalText;
+    saveBtn.innerHTML = originalHtml;
   }
 });
 
@@ -1261,7 +1278,7 @@ function updateCalendarSwapBanner() {
   }
 
   banner.classList.remove("hidden");
-  textEl.innerHTML = `📌 <b>${escapeHtml(sel.date)} (${escapeHtml(sel.member_name || "?")})</b> tanlandi — endi almashtirmoqchi bo'lgan 2-kunni bosing.`;
+  textEl.innerHTML = `<b>${escapeHtml(sel.date)} (${escapeHtml(sel.member_name || "?")})</b> tanlandi — endi 2-kunni bosing.`;
   if (sel.is_swapped) {
     resetBtn.classList.remove("hidden");
   } else {
@@ -1312,7 +1329,8 @@ function renderCalendar() {
     topRow.appendChild(daySpan);
     if (dayInfo.is_swapped) {
       const iconSpan = document.createElement("span");
-      iconSpan.textContent = "🔄";
+      iconSpan.className = "cal-swap-dot";
+      iconSpan.title = "Almashtirilgan";
       topRow.appendChild(iconSpan);
     }
 
@@ -1362,10 +1380,10 @@ function handleCalendarDayClick(dayInfo) {
   const summaryEl = document.getElementById("cal-swap-summary");
   if (summaryEl) {
     summaryEl.innerHTML =
-      `📅 <b>${escapeHtml(sel.date)}</b> (<b>${escapeHtml(sel.member_name)}</b>)<br>` +
-      `⬆️⬇️ o'zaro almashadi:<br>` +
-      `📅 <b>${escapeHtml(dayInfo.date)}</b> (<b>${escapeHtml(dayInfo.member_name)}</b>)<br><br>` +
-      `<span style="font-size:0.82rem; color:var(--text-secondary);">Tasdiqlangach guruhga ham bildirishnoma yuboriladi.</span>`;
+      `<div class="cal-swap-row"><b>${escapeHtml(sel.member_name)}</b><span class="cal-swap-date">${escapeHtml(sel.date)}</span></div>` +
+      `<div class="cal-swap-divider">⇄</div>` +
+      `<div class="cal-swap-row"><b>${escapeHtml(dayInfo.member_name)}</b><span class="cal-swap-date">${escapeHtml(dayInfo.date)}</span></div>` +
+      `<div class="cal-swap-note">Tasdiqlangach guruhga ham bildirishnoma yuboriladi.</div>`;
   }
   document.getElementById("modal-cal-swap")?.classList.remove("hidden");
 }
@@ -1445,6 +1463,24 @@ document.getElementById("btn-confirm-cal-swap")?.addEventListener("click", async
     await loadAllData();
   } catch (err) {
     showToast(err.message, "error");
+  }
+});
+
+// Modal tashqarisiga bosish, Escape va Bozorlik Enter tugmasi
+document.querySelectorAll(".modal-overlay").forEach((overlay) => {
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) closeModals();
+  });
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeModals();
+});
+
+document.getElementById("input-shopping-title")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    document.getElementById("btn-add-shopping")?.click();
   }
 });
 

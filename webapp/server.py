@@ -53,7 +53,7 @@ async def handle_index(request: web.Request) -> web.Response:
     index_file = STATIC_DIR / "index.html"
     if not index_file.exists():
         return web.Response(text="Web App index.html fayli topilmadi.", status=404)
-    return web.FileResponse(index_file)
+    return web.FileResponse(index_file, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 async def handle_get_group_data(request: web.Request) -> web.Response:
     """Guruh navbatchilari, vazifalari va sozlamalarini olish API."""
