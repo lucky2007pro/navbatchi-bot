@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/static/style.css?v=3">
+  <link rel="stylesheet" href="/static/style.css?v=4">
 </head>
 <body>
   <div id="app-container" class="app-container">
@@ -605,9 +605,53 @@
     </div>
   </div>
 
+  <!-- MODAL: A'zo safar / uyda yo'qlik muddati -->
+  <div id="modal-member-away" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title">Safar / uyda yo'qlik</h3>
+        <button class="modal-close" onclick="closeModals()" aria-label="Yopish">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="current-fund-notice">
+          <span>Xonadosh: <b id="away-member-name">—</b></span>
+          <span id="away-current-status" class="away-status-sub">Faol</span>
+        </div>
+        <div class="form-group">
+          <label>Tezkor muddat</label>
+          <div class="quick-amounts-bar">
+            <button type="button" class="quick-chip" onclick="setAwayPresetDays(3)">3 kun</button>
+            <button type="button" class="quick-chip" onclick="setAwayPresetDays(5)">5 kun</button>
+            <button type="button" class="quick-chip" onclick="setAwayPresetDays(7)">1 hafta</button>
+            <button type="button" class="quick-chip" onclick="setAwayPresetDays(14)">2 hafta</button>
+            <button type="button" class="quick-chip" onclick="setAwayPresetDays(30)">1 oy</button>
+          </div>
+        </div>
+        <div class="date-range-grid">
+          <div class="form-group">
+            <label for="input-away-from">Boshlanish sanasi *</label>
+            <input type="date" id="input-away-from" class="form-input">
+          </div>
+          <div class="form-group">
+            <label for="input-away-until">Tugash sanasi *</label>
+            <input type="date" id="input-away-until" class="form-input">
+          </div>
+        </div>
+        <p class="setting-hint">Bu oraliqda navbatchilik va oylik kalendar ushbu xonadoshni avtomatik o'tkazib yuboradi.</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModals()">Bekor</button>
+        <button id="btn-clear-member-away" class="btn btn-ghost hidden">Qaytdi</button>
+        <button id="btn-confirm-member-away" class="btn btn-primary">Saqlash</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

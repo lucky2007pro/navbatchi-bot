@@ -61,9 +61,20 @@ async def init_db():
                 order_num INTEGER NOT NULL,
                 name TEXT NOT NULL,
                 username TEXT DEFAULT '',
+                away_from TEXT DEFAULT '',
+                away_until TEXT DEFAULT '',
                 FOREIGN KEY (chat_id) REFERENCES groups (chat_id) ON DELETE CASCADE
             )
         """)
+
+        for col_name, col_type in [
+            ("away_from", "TEXT DEFAULT ''"),
+            ("away_until", "TEXT DEFAULT ''")
+        ]:
+            try:
+                await conn.execute(f"ALTER TABLE duty_members ADD COLUMN {col_name} {col_type}")
+            except Exception:
+                pass
 
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS duty_tasks (

@@ -550,6 +550,87 @@ async def run_all_e2e_tests():
                 "chat_id": chat_id, "duty_date": d_today["date"]
             })
             assert r_rst.status == 200 and (await r_rst.json())["success"] is True
+
+            # 10. Safarda / Uyda yo'q (member away date range) testi
+            print("10. Safarda / Uyda yo'q (1 haftalik safar, kalendar va bot komandasi) testi...")
+            await queries.set_members(chat_id, [
+                {"name": "Ali", "username": "ali"},
+                {"name": "Vali", "username": "vali"},
+                {"name": "Sardor", "username": ""},
+            ])
+            await queries.update_group_settings(chat_id, work_days="all", is_active=1)
+            mems10 = await queries.get_members(chat_id)
+            ali_id, vali_id, sardor_id = mems10[0]["id"], mems10[1]["id"], mems10[2]["id"]
+
+            # A) Web App API orqali Ali bugundan 7 kunga safarga ketganda bugungi navbat darhol Vali ga o'tishi
+            from datetime import date as dt_date, timedelta as dt_timedelta
+            today_d = duty_manager._today_local()
+            away_from_str = today_d.strftime("%Y-%m-%d")
+            away_until_str = (today_d + dt_timedelta(days=6)).strftime("%Y-%m-%d")
+
+            bot_messages.clear()
+            r_away = await client.post(f"{base}/api/set-member-away", json={
+                "chat_id": chat_id, "member_id": ali_id, "away_from": away_from_str, "away_until": away_until_str
+            })
+            assert r_away.status == 200
+            away_res = await r_away.json()
+            assert away_res["success"] is True
+            assert away_res["shifted_to"]["id"] == vali_id
+            assert any("SAFAR / UYDA YO'QLIK BELGILANDI" in m["text"] for m in bot_messages if m.get("chat_id") == chat_id)
+
+            cur_m10, _, _ = await duty_manager.get_current_duty_info(chat_id)
+            assert cur_m10["id"] == vali_id
+
+            # B) /jadval safar belgisini HTML xatosiz ko'rsatishi
+            m_jad_away = make_fake_message("/jadval", chat_id=chat_id)
+            await group.cmd_jadval(m_jad_away)
+            assert "gacha yo'q" in m_jad_away._sent[0]["text"]
+
+            # C) Safardan qaytarish (/api/clear-member-away)
+            r_back = await client.post(f"{base}/api/clear-member-away", json={
+                "chat_id": chat_id, "member_id": ali_id
+            })
+            assert r_back.status == 200 and (await r_back.json())["success"] is True
+
+            # D) Oylik kalendarda 1 hafta davomida safardagi a'zo chetlab o'tilishi va qaytgach qaytishi
+            await queries.set_members(chat_id, [
+                {"name": "Ali", "username": "ali"},
+                {"name": "Vali", "username": "vali"},
+                {"name": "Sardor", "username": ""},
+            ])
+            mems_cal = await queries.get_members(chat_id)
+            vali_id2 = mems_cal[1]["id"]
+            ref_d = dt_date(2026, 12, 2)
+            ok_lv, _, _ = await duty_manager.set_member_leave(chat_id, vali_id2, "2026-12-03", "2026-12-09", today=ref_d)
+            assert ok_lv is True
+
+            sched_away = await duty_manager.generate_monthly_schedule(chat_id, 2026, 12, today=ref_d)
+            days_by_str = {x["date"]: x for x in sched_away["days"]}
+            for day_i in range(3, 10):
+                ds = f"2026-12-{day_i:02d}"
+                assert days_by_str[ds]["member_id"] != vali_id2, f"Safardagi Vali {ds} kuniga qo'yilmasligi kerak!"
+            # Qaytgandan keyingi kunlarda Vali yana navbatga qaytishi kerak
+            after_return_ids = [days_by_str[f"2026-12-{day_i:02d}"]["member_id"] for day_i in range(10, 15)]
+            assert vali_id2 in after_return_ids, "Safardan qaytgach Vali jadvalga qaytishi kerak!"
+
+            # E) Bot /safar buyrug'i va callbacklar testi
+            m_safar = make_fake_message("/safar", chat_id=chat_id)
+            await duty_actions.cmd_safar(m_safar)
+            assert "SAFAR / UYDA YO'QLIKNI BELGILASH" in m_safar._sent[0]["text"]
+
+            pick_cb = make_fake_callback(f"away_pick:{mems_cal[2]['id']}", chat_id=chat_id)
+            await duty_actions.callback_away_pick(pick_cb)
+            assert "safar muddati" in pick_cb._edits[0]["text"]
+
+            set_cb = make_fake_callback(f"away_set:{mems_cal[2]['id']}:7", chat_id=chat_id)
+            await duty_actions.callback_away_set(set_cb)
+            assert "SAFAR MUDDATI BELGILANDI" in set_cb._edits[0]["text"]
+
+            clr_cb = make_fake_callback(f"away_clear:{mems_cal[2]['id']}", chat_id=chat_id)
+            await duty_actions.callback_away_clear(clr_cb)
+            assert "XONADOSH SAFARDAN QAYTDI" in clr_cb._edits[0]["text"]
+
+            print("   ✅ Safarda / Uyda yo'q funksiyasi (bot + Web App + 1 oylik kalendar) 100% ishladi.")
     finally:
         await runner2.cleanup()
         if os.path.exists(sock2):

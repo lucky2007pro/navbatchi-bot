@@ -28,6 +28,53 @@ def _esc(val) -> str:
     return html.escape(str(val or ""), quote=False)
 
 
+def _parse_iso_date(val: Optional[str]) -> Optional[date]:
+    """YYYY-MM-DD satrini date obyektiga o'giradi."""
+    if not val or not isinstance(val, str):
+        return None
+    try:
+        return date.fromisoformat(val.strip())
+    except ValueError:
+        return None
+
+
+def is_member_away_on_date(member: Optional[dict], check_date: date) -> bool:
+    """A'zo berilgan sanada safarda / uyda yo'q ekanligini tekshiradi."""
+    if not member:
+        return False
+    from_d = _parse_iso_date(member.get("away_from"))
+    until_d = _parse_iso_date(member.get("away_until"))
+    if not from_d and not until_d:
+        return False
+    if from_d and until_d:
+        return from_d <= check_date <= until_d
+    if until_d:
+        return check_date <= until_d
+    return check_date >= from_d
+
+
+def _find_next_available_index(members: List[dict], start_index: int, check_date: date) -> int:
+    """Safarda bo'lmagan birinchi a'zoning indeksini topadi."""
+    if not members:
+        return 0
+    n = len(members)
+    base = start_index % n
+    for offset in range(n):
+        idx = (base + offset) % n
+        if not is_member_away_on_date(members[idx], check_date):
+            return idx
+    return base
+
+
+def _next_workday_after(ref_day: date, work_days: str) -> date:
+    """ref_day dan keyingi birinchi ish kunini topadi."""
+    for step in range(1, 15):
+        cand = ref_day + timedelta(days=step)
+        if is_work_day_setting(work_days, cand.weekday()):
+            return cand
+    return ref_day + timedelta(days=1)
+
+
 def parse_members_text(text: str) -> List[Dict[str, str]]:
     """
     Foydalanuvchi kiritgan matndan navbatchilar ro'yxatini ajratib oladi.
@@ -113,10 +160,11 @@ def parse_tasks_text(text: str) -> List[str]:
     return tasks
 
 
-async def get_current_duty_info(chat_id: int) -> Tuple[Optional[dict], List[dict], int]:
+async def get_current_duty_info(chat_id: int, today: Optional[date] = None) -> Tuple[Optional[dict], List[dict], int]:
     """
     Guruhdagi ayni damdagi navbatchi, barcha a'zolar va hozirgi indeksni qaytaradi.
-    Agar vaqtinchalik (swap yoki skip) navbatchi tayinlangan bo'lsa, uni ko'rsatadi.
+    Safarda bo'lgan a'zolarni avtomatik chetlab o'tadi; vaqtinchalik (swap/skip/kalendar)
+    o'zgarishlar bo'lsa shuni ko'rsatadi.
     """
     members = await queries.get_members(chat_id)
     if not members:
@@ -127,11 +175,13 @@ async def get_current_duty_info(chat_id: int) -> Tuple[Optional[dict], List[dict
         await queries.register_or_update_group(chat_id, "Smart Kvartira")
         group = await queries.get_group(chat_id) or {"current_index": 0}
 
-    current_index = (group.get("current_index") or 0) % len(members)
+    ref_today = today or _today_local()
+    raw_index = (group.get("current_index") or 0) % len(members)
+    current_index = _find_next_available_index(members, raw_index, ref_today)
     original_member = members[current_index]
 
     # 1. Bugungi sana uchun kalendar almashtiruvi (duty_overrides) bormi?
-    today_str = _today_local().strftime("%Y-%m-%d")
+    today_str = ref_today.strftime("%Y-%m-%d")
     override = await queries.get_duty_override_for_date(chat_id, today_str)
     if override:
         ov_member = next((m for m in members if m["id"] == override["member_id"]), None)
@@ -218,7 +268,10 @@ async def build_duty_message(chat_id: int, is_automatic: bool = False, rating_su
             next_tag = f"@{_esc(orig_raw_user)}" if orig_raw_user else _esc(orig_raw_name)
             next_member_text = f"\n<i>(Keyingi navbat o'z joyiga qaytadi: {next_tag})</i>"
         else:
-            next_index = (current_index + 1) % len(members)
+            group_info = await queries.get_group(chat_id)
+            work_days = (group_info.get("work_days") if group_info else None) or "workdays_sat"
+            next_wd = _next_workday_after(_today_local(), work_days)
+            next_index = _find_next_available_index(members, (current_index + 1) % len(members), next_wd)
             next_mem = members[next_index]
             next_raw_user = str(next_mem.get("username") or "").replace("@", "").strip()
             next_raw_name = str(next_mem.get("name") or "").strip()
@@ -275,7 +328,7 @@ async def build_duty_message(chat_id: int, is_automatic: bool = False, rating_su
 
 async def advance_to_next_duty(chat_id: int, notify_date: Optional[str] = None) -> Optional[dict]:
     """
-    Navbatni keyingi a'zoga siljitadi va yangi navbatchini qaytaradi.
+    Navbatni keyingi a'zoga siljitadi (safardagilarni chetlab o'tadi) va yangi navbatchini qaytaradi.
     Agar vaqtinchalik bir martalik o'tkazib yuborish (skip) yoki almashtirish (swap)
     bo'lgan bo'lsa, bir martadan keyin o'z joyiga qaytaradi.
     """
@@ -288,25 +341,26 @@ async def advance_to_next_duty(chat_id: int, notify_date: Optional[str] = None) 
         await queries.register_or_update_group(chat_id, "Smart Kvartira")
         group = await queries.get_group(chat_id) or {"current_index": 0}
 
+    ref_date = _parse_iso_date(notify_date) or _today_local()
     temp_duty_type = group.get("temp_duty_type")
     current_index = group.get("current_index") or 0
 
     # 1. Skip bo'lgan bo'lsa: bir marta o'tkazib yuborildi, keyingi navbatchilikda joyiga qaytadi
     if temp_duty_type == "skip":
-        new_index = current_index % len(members)
+        new_index = _find_next_available_index(members, current_index % len(members), ref_date)
         await queries.clear_temp_duty(chat_id)
         await queries.update_group_index(chat_id, new_index, last_date=notify_date)
         return members[new_index]
 
     # 2. Swap bo'lgan bo'lsa: bir marta almashdi, keyingi navbatchilikda jadval o'z joyiga qaytadi
     if temp_duty_type == "swap":
-        new_index = (current_index + 1) % len(members)
+        new_index = _find_next_available_index(members, (current_index + 1) % len(members), ref_date)
         await queries.clear_temp_duty(chat_id)
         await queries.update_group_index(chat_id, new_index, last_date=notify_date)
         return members[new_index]
 
     # 3. Odatiy navbat
-    new_index = (current_index + 1) % len(members)
+    new_index = _find_next_available_index(members, (current_index + 1) % len(members), ref_date)
     await queries.update_group_index(chat_id, new_index, last_date=notify_date)
     return members[new_index]
 
@@ -349,7 +403,7 @@ async def generate_monthly_schedule(
     today: Optional[date] = None
 ) -> dict:
     """
-    1 oylik navbatchilik kalendarini (har bir kun uchun navbatchi + almashtirishlar) hisoblaydi.
+    1 oylik navbatchilik kalendarini (har bir kun uchun navbatchi + safar cheklovlari + almashtirishlar) hisoblaydi.
     """
     ref_today = today or _today_local()
     target_year = year or ref_today.year
@@ -360,13 +414,50 @@ async def generate_monthly_schedule(
     work_days = (group.get("work_days") if group else None) or "workdays_sat"
 
     num_days = calendar.monthrange(target_year, target_month)[1]
-    first_str = f"{target_year:04d}-{target_month:02d}-01"
-    last_str = f"{target_year:04d}-{target_month:02d}-{num_days:02d}"
+    month_start = date(target_year, target_month, 1)
+    month_end = date(target_year, target_month, num_days)
+    first_str = month_start.strftime("%Y-%m-%d")
+    last_str = month_end.strftime("%Y-%m-%d")
     overrides = await queries.get_duty_overrides(chat_id, first_str, last_str)
 
-    current_index = ((group.get("current_index") or 0) % len(members)) if members else 0
+    raw_index = ((group.get("current_index") or 0) % len(members)) if members else 0
     temp_duty_id = group.get("temp_duty_member_id") if group else None
     temp_duty_type = group.get("temp_duty_type") if group else None
+
+    base_idx_map: Dict[date, int] = {}
+    if members:
+        n = len(members)
+        today_idx = _find_next_available_index(members, raw_index, ref_today)
+        if is_work_day_setting(work_days, ref_today.weekday()):
+            if month_start <= ref_today <= month_end:
+                base_idx_map[ref_today] = today_idx
+            next_start = (today_idx + 1) % n
+        else:
+            next_start = raw_index
+
+        d_cur = ref_today + timedelta(days=1)
+        end_scan = max(month_end, ref_today)
+        while d_cur <= end_scan:
+            if is_work_day_setting(work_days, d_cur.weekday()):
+                assigned_idx = _find_next_available_index(members, next_start, d_cur)
+                if month_start <= d_cur <= month_end:
+                    base_idx_map[d_cur] = assigned_idx
+                next_start = (assigned_idx + 1) % n
+            d_cur += timedelta(days=1)
+
+        prev_cursor = today_idx
+        d_prev = ref_today - timedelta(days=1)
+        while d_prev >= month_start:
+            if is_work_day_setting(work_days, d_prev.weekday()):
+                chosen = (prev_cursor - 1) % n
+                for step in range(n):
+                    cand = (prev_cursor - 1 - step) % n
+                    if not is_member_away_on_date(members[cand], d_prev):
+                        chosen = cand
+                        break
+                base_idx_map[d_prev] = chosen
+                prev_cursor = chosen
+            d_prev -= timedelta(days=1)
 
     days_list = []
     for day_num in range(1, num_days + 1):
@@ -379,25 +470,23 @@ async def generate_monthly_schedule(
         is_swapped = False
         swap_note = ""
 
-        if members and is_work:
-            offset = _workday_offset_from_today(d, ref_today, work_days)
-            if offset is not None:
-                base_member = members[(current_index + offset) % len(members)]
-                assigned_member = base_member
+        if members and is_work and d in base_idx_map:
+            base_member = members[base_idx_map[d]]
+            assigned_member = base_member
 
-                ov = overrides.get(d_str)
-                if ov:
-                    ov_mem = next((m for m in members if m["id"] == ov["member_id"]), None)
-                    if ov_mem:
-                        assigned_member = ov_mem
-                        is_swapped = True
-                        swap_note = ov.get("note", "") or "Kalendar orqali almashtirilgan"
-                elif d == ref_today and temp_duty_id:
-                    t_mem = next((m for m in members if m["id"] == temp_duty_id), None)
-                    if t_mem:
-                        assigned_member = t_mem
-                        is_swapped = True
-                        swap_note = "1 martalik almashtirish" if temp_duty_type == "swap" else "1 martalik o'tkazish"
+            ov = overrides.get(d_str)
+            if ov:
+                ov_mem = next((m for m in members if m["id"] == ov["member_id"]), None)
+                if ov_mem and not is_member_away_on_date(ov_mem, d):
+                    assigned_member = ov_mem
+                    is_swapped = True
+                    swap_note = ov.get("note", "") or "Kalendar orqali almashtirilgan"
+            elif d == ref_today and temp_duty_id:
+                t_mem = next((m for m in members if m["id"] == temp_duty_id), None)
+                if t_mem and not is_member_away_on_date(t_mem, d):
+                    assigned_member = t_mem
+                    is_swapped = True
+                    swap_note = "1 martalik almashtirish" if temp_duty_type == "swap" else "1 martalik o'tkazish"
 
         days_list.append({
             "date": d_str,
@@ -415,12 +504,19 @@ async def generate_monthly_schedule(
             "swap_note": swap_note,
         })
 
+    today_str = ref_today.strftime("%Y-%m-%d")
+    away_members = [
+        m for m in members
+        if (m.get("away_until") or "") >= today_str
+    ]
+
     return {
         "year": target_year,
         "month": target_month,
-        "today": ref_today.strftime("%Y-%m-%d"),
+        "today": today_str,
         "work_days": work_days,
         "days": days_list,
+        "away_members": away_members,
     }
 
 
@@ -469,6 +565,14 @@ async def swap_duty_dates(
     m1_id, m1_name, m1_user = info1["member_id"], info1["member_name"], info1["member_username"]
     m2_id, m2_name, m2_user = info2["member_id"], info2["member_name"], info2["member_username"]
 
+    members = await queries.get_members(chat_id)
+    mem1_obj = next((m for m in members if m["id"] == m1_id), None)
+    mem2_obj = next((m for m in members if m["id"] == m2_id), None)
+    if is_member_away_on_date(mem1_obj, d2):
+        return False, f"{m1_name} {date2} sanasida safarda, bu kunga almashtirib bo'lmaydi.", None
+    if is_member_away_on_date(mem2_obj, d1):
+        return False, f"{m2_name} {date1} sanasida safarda, bu kunga almashtirib bo'lmaydi.", None
+
     note1 = f"{date2} ({m2_name}) bilan almashdi"
     note2 = f"{date1} ({m1_name}) bilan almashdi"
     if swapped_by:
@@ -489,3 +593,61 @@ async def swap_duty_dates(
         "member1": {"id": m1_id, "name": m1_name, "username": m1_user},
         "member2": {"id": m2_id, "name": m2_name, "username": m2_user},
     }
+
+
+async def set_member_leave(
+    chat_id: int,
+    member_id: int,
+    away_from: str,
+    away_until: str,
+    today: Optional[date] = None
+) -> Tuple[bool, str, Optional[dict]]:
+    """
+    A'zo uchun safar / uyda yo'q sana oralig'ini belgilaydi.
+    Agar bugun safarga kirsa va bugun uning navbati bo'lsa, darhol keyingi bor a'zoga o'tkazadi.
+    """
+    d_from = _parse_iso_date(away_from)
+    d_until = _parse_iso_date(away_until)
+    if not d_from or not d_until:
+        return False, "Noto'g'ri sana formati (YYYY-MM-DD kutilgan).", None
+    if d_from > d_until:
+        return False, "Boshlanish sanasi tugash sanasidan katta bo'lmasligi kerak.", None
+
+    updated = await queries.set_member_away(chat_id, member_id, d_from.isoformat(), d_until.isoformat())
+    if not updated:
+        return False, "A'zo topilmadi.", None
+
+    # Oraliqdagi kalendar override larda bu a'zo bo'lsa tozalaymiz
+    overrides = await queries.get_duty_overrides(chat_id, d_from.isoformat(), d_until.isoformat())
+    for d_str, ov in overrides.items():
+        if ov.get("member_id") == member_id:
+            await queries.delete_duty_override(chat_id, d_str)
+
+    ref_today = today or _today_local()
+    shifted_to = None
+    members = await queries.get_members(chat_id)
+    group = await queries.get_group(chat_id)
+
+    if group and members and d_from <= ref_today <= d_until:
+        if group.get("temp_duty_member_id") == member_id:
+            await queries.clear_temp_duty(chat_id)
+        cur_idx = (group.get("current_index") or 0) % len(members)
+        if members[cur_idx]["id"] == member_id:
+            new_idx = _find_next_available_index(members, (cur_idx + 1) % len(members), ref_today)
+            if new_idx != cur_idx:
+                await queries.update_group_index(chat_id, new_idx)
+                shifted_to = members[new_idx]
+
+    msg = f"{updated['name']} {d_from.isoformat()} — {d_until.isoformat()} oralig'ida safarda deb belgilandi."
+    return True, msg, {
+        "member": updated,
+        "shifted_to": shifted_to,
+    }
+
+
+async def clear_member_leave(chat_id: int, member_id: int) -> Tuple[bool, str, Optional[dict]]:
+    """A'zoning safar holatini bekor qiladi va navbatga qaytaradi."""
+    updated = await queries.clear_member_away(chat_id, member_id)
+    if not updated:
+        return False, "A'zo topilmadi.", None
+    return True, f"{updated['name']} safardan qaytdi va yana navbatga qo'shildi.", updated

@@ -1,5 +1,6 @@
 import html
 import logging
+from datetime import timedelta
 from typing import Optional
 from aiogram import Router, types, F
 from aiogram.filters import Command
@@ -7,7 +8,13 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQu
 from aiogram.enums import ChatType
 
 from database import queries
-from services.duty_manager import get_current_duty_info, build_duty_message
+from services.duty_manager import (
+    get_current_duty_info,
+    build_duty_message,
+    set_member_leave,
+    clear_member_leave,
+    _today_local,
+)
 from handlers.common import get_webapp_keyboard
 from handlers.utils import esc_html
 
@@ -444,3 +451,163 @@ async def callback_duty_reset_temp(call: CallbackQuery):
         f"👤 Bugungi navbatchi: <b>{tag}</b>",
         parse_mode="HTML"
     )
+
+
+# ==================== SAFARDA / UYDA YO'Q (/safar, /tatil) ====================
+
+def _fmt_short_date(iso_str: str) -> str:
+    parts = str(iso_str or "").split("-")
+    if len(parts) == 3:
+        return f"{parts[2]}.{parts[1]}"
+    return iso_str
+
+
+@router.message(Command("safar"))
+@router.message(Command("tatil"))
+async def cmd_safar(message: types.Message):
+    """A'zoni ma'lum muddatga safarda (uyda yo'q) deb belgilash yoki qaytarish."""
+    chat_id = message.chat.id
+    members = await queries.get_members(chat_id)
+    if not members:
+        await message.reply("⚠️ Navbatchilar ro'yxati bo'sh! Avval /navbatchilar orqali kiriting.")
+        return
+
+    today_str = _today_local().strftime("%Y-%m-%d")
+    keyboard_buttons = []
+    for m in members:
+        is_away = bool((m.get("away_until") or "") >= today_str)
+        if is_away:
+            until_fmt = _fmt_short_date(m.get("away_until", ""))
+            btn_text = f"✈️ {m['name']} ({until_fmt} gacha yo'q)"
+        else:
+            btn_text = f"👤 {m['name']}"
+        keyboard_buttons.append([
+            InlineKeyboardButton(text=btn_text, callback_data=f"away_pick:{m['id']}")
+        ])
+
+    keyboard_buttons.append([
+        InlineKeyboardButton(text="❌ Bekor qilish", callback_data="away_cancel")
+    ])
+
+    text = (
+        "✈️ <b>SAFAR / UYDA YO'QLIKNI BELGILASH</b>\n\n"
+        "<i>Kim vaqtincha uyda bo'lmaydi yoki safardan qaytdi? Quyidan tanlang:</i>"
+    )
+    await message.reply(
+        text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard_buttons),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data.startswith("away_pick:"))
+async def callback_away_pick(call: CallbackQuery):
+    """Safar davomiyligini tanlash tugmalari."""
+    member_id = int(call.data.split(":")[1])
+    member = await queries.get_member_by_id(member_id)
+    if not member or member["chat_id"] != call.message.chat.id:
+        await call.answer("A'zo topilmadi!", show_alert=True)
+        return
+
+    today_str = _today_local().strftime("%Y-%m-%d")
+    is_away = bool((member.get("away_until") or "") >= today_str)
+    safe_name = esc_html(member.get("name"))
+
+    buttons = []
+    if is_away:
+        buttons.append([
+            InlineKeyboardButton(text="✅ Qaytdi (navbatga qaytarish)", callback_data=f"away_clear:{member_id}")
+        ])
+    buttons.append([
+        InlineKeyboardButton(text="3 kun", callback_data=f"away_set:{member_id}:3"),
+        InlineKeyboardButton(text="5 kun", callback_data=f"away_set:{member_id}:5"),
+        InlineKeyboardButton(text="1 hafta", callback_data=f"away_set:{member_id}:7"),
+    ])
+    buttons.append([
+        InlineKeyboardButton(text="2 hafta", callback_data=f"away_set:{member_id}:14"),
+        InlineKeyboardButton(text="1 oy (30 kun)", callback_data=f"away_set:{member_id}:30"),
+    ])
+    buttons.append([
+        InlineKeyboardButton(text="❌ Bekor qilish", callback_data="away_cancel")
+    ])
+
+    status_line = ""
+    if is_away:
+        status_line = (
+            f"\n📌 <i>Hozirgi holat: {esc_html(member.get('away_from'))} — "
+            f"{esc_html(member.get('away_until'))} gacha safarda</i>\n"
+        )
+
+    text = (
+        f"✈️ <b>{safe_name}</b> uchun safar muddati\n"
+        f"{status_line}\n"
+        "<i>Qancha muddatga navbatdan o'tkazib turilsin? (Aniq sanani Web App orqali ham kiritish mumkin)</i>"
+    )
+    await call.message.edit_text(
+        text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode="HTML"
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("away_set:"))
+async def callback_away_set(call: CallbackQuery):
+    """Safar muddatini saqlash."""
+    parts = call.data.split(":")
+    member_id = int(parts[1])
+    days = max(1, min(90, int(parts[2])))
+    chat_id = call.message.chat.id
+
+    today = _today_local()
+    away_from = today.strftime("%Y-%m-%d")
+    away_until = (today + timedelta(days=days - 1)).strftime("%Y-%m-%d")
+
+    ok, msg, res_data = await set_member_leave(chat_id, member_id, away_from, away_until, today=today)
+    if not ok:
+        await call.answer(msg, show_alert=True)
+        return
+
+    member = res_data["member"]
+    shifted_to = res_data.get("shifted_to")
+    mem_tag = _safe_member_tag(member)
+
+    lines = [
+        "✈️ <b>SAFAR MUDDATI BELGILANDI!</b>",
+        "",
+        f"👤 <b>Xonadosh:</b> {mem_tag}",
+        f"📅 <b>Muddat:</b> <code>{away_from}</code> — <code>{away_until}</code> ({days} kun)",
+        "",
+        "ℹ️ <i>Bu kunlarda avtomatik kunlik navbat ham, 1 oylik kalendar ham uni chetlab o'tadi. Qaytishi bilan navbat o'z tartibida davom etadi.</i>",
+    ]
+    if shifted_to:
+        lines.append(f"\n👉 <b>Bugungi navbat darhol o'tkazildi:</b> {_safe_member_tag(shifted_to)}")
+
+    await call.message.edit_text("\n".join(lines), reply_markup=None, parse_mode="HTML")
+    await call.answer("Safar muddati saqlandi!")
+
+
+@router.callback_query(F.data.startswith("away_clear:"))
+async def callback_away_clear(call: CallbackQuery):
+    """A'zoni safardan qaytgan deb belgilash."""
+    member_id = int(call.data.split(":")[1])
+    chat_id = call.message.chat.id
+
+    ok, msg, member = await clear_member_leave(chat_id, member_id)
+    if not ok:
+        await call.answer(msg, show_alert=True)
+        return
+
+    mem_tag = _safe_member_tag(member)
+    text = (
+        "✅ <b>XONADOSH SAFARDAN QAYTDI!</b>\n\n"
+        f"👤 {mem_tag} yana odatiy navbatchilik jadvaliga qaytarildi."
+    )
+    await call.message.edit_text(text, reply_markup=None, parse_mode="HTML")
+    await call.answer("Navbatga qaytarildi!")
+
+
+@router.callback_query(F.data == "away_cancel")
+async def callback_away_cancel(call: CallbackQuery):
+    await call.message.edit_text("❌ Safar sozlash bekor qilindi.", reply_markup=None)
+    await call.answer("Bekor qilindi.")

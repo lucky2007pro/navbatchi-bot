@@ -2,7 +2,7 @@ from datetime import date
 from aiogram import Router, types
 from aiogram.filters import Command
 from database import queries
-from services.duty_manager import build_duty_message, get_current_duty_info, generate_monthly_schedule
+from services.duty_manager import build_duty_message, get_current_duty_info, generate_monthly_schedule, _today_local
 from handlers.common import get_webapp_keyboard
 from handlers.duty_actions import get_duty_keyboard
 from handlers.utils import esc_html
@@ -71,19 +71,28 @@ async def cmd_jadval(message: types.Message):
         ""
     ]
 
+    today_str = _today_local().strftime("%Y-%m-%d")
+
     for idx, mem in enumerate(members):
         order = idx + 1
         raw_uname = str(mem.get("username") or "").replace("@", "").strip()
         username_str = f" (@{esc_html(raw_uname)})" if raw_uname else ""
         name_str = esc_html(mem.get("name") or "Noma'lum")
 
+        away_tag = ""
+        away_until = str(mem.get("away_until") or "").strip()
+        if away_until and away_until >= today_str:
+            parts = away_until.split("-")
+            until_fmt = f"{parts[2]}.{parts[1]}" if len(parts) == 3 else away_until
+            away_tag = f" <i>(✈️ {esc_html(until_fmt)} gacha yo'q)</i>"
+
         if mem["id"] == active_id:
             badge = "BUGUNGI NAVBAT (1 martalik)" if is_temp else "BUGUNGI NAVBAT"
-            lines.append(f"👉 <b>{order}. {name_str}{username_str}</b>  ⬅️ <i>[{badge}]</i>")
+            lines.append(f"👉 <b>{order}. {name_str}{username_str}</b>  ⬅️ <i>[{badge}]</i>{away_tag}")
         elif is_temp and idx == current_index:
-            lines.append(f"    {order}. {name_str}{username_str} <i>(asl navbat)</i>")
+            lines.append(f"    {order}. {name_str}{username_str} <i>(asl navbat)</i>{away_tag}")
         else:
-            lines.append(f"    {order}. {name_str}{username_str}")
+            lines.append(f"    {order}. {name_str}{username_str}{away_tag}")
 
     lines.append("")
     notify_time = group.get("notify_time", "08:00") if group else "08:00"

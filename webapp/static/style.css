@@ -1831,3 +1831,45 @@ select.form-input option {
   border: 1px dashed var(--border-subtle);
   border-radius: var(--radius-control);
 }
+
+/* ==================== MEMBER AWAY / LEAVE ==================== */
+.list-item.is-away {
+  border-color: var(--warning-border);
+  background: rgba(245, 158, 11, 0.045);
+}
+
+.item-away-pill {
+  font-size: 0.66rem;
+  font-weight: 600;
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--warning-border);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-away-active {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning-text);
+}
+
+.date-range-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+input[type="date"].form-input {
+  color-scheme: dark;
+  font-variant-numeric: tabular-nums;
+}
+
+.away-status-sub {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}

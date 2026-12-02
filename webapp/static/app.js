@@ -43,6 +43,7 @@ let appState = {
   monthlySchedule: null,
   selectedSwapDay: null,
   pendingSwapTarget: null,
+  activeAwayMember: null,
 };
 
 // URL parametrlarini o'qish
@@ -231,6 +232,25 @@ function renderCurrentDuty() {
   }
 }
 
+function getLocalTodayStr() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function isMemberAway(member) {
+  if (!member || !member.away_until) return false;
+  return String(member.away_until) >= getLocalTodayStr();
+}
+
+function formatShortDate(iso) {
+  const parts = String(iso || "").split("-");
+  if (parts.length === 3) return `${parts[2]}.${parts[1]}`;
+  return iso || "";
+}
+
 function renderMembers() {
   const listEl = document.getElementById("members-list");
   const countEl = document.getElementById("members-count");
@@ -249,13 +269,20 @@ function renderMembers() {
 
   appState.members.forEach((m, idx) => {
     const isCurrent = idx === appState.currentIndex;
+    const awayActive = isMemberAway(m);
     const item = document.createElement("div");
-    item.className = `list-item ${isCurrent ? "is-current" : ""}`;
+    item.className = `list-item ${isCurrent ? "is-current" : ""} ${awayActive ? "is-away" : ""}`.trim();
 
     let actionsHtml = "";
     if (appState.isAdmin) {
+      const awayBtn = m.id
+        ? `<button class="btn btn-icon ${awayActive ? "btn-away-active" : ""}" onclick="openAwayModal(${m.id})" title="Safar / uyda yo'qlik">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="10" y1="14" x2="14" y2="18"/><line x1="14" y1="14" x2="10" y2="18"/></svg>
+          </button>`
+        : "";
       actionsHtml = `
         <div class="item-actions">
+          ${awayBtn}
           <button class="btn btn-icon" onclick="moveMember(${idx}, -1)" ${idx === 0 ? "disabled" : ""} title="Yuqoriga">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
           </button>
@@ -269,6 +296,10 @@ function renderMembers() {
       `;
     }
 
+    const awayBadge = awayActive
+      ? `<span class="item-away-pill">Yo'q · ${escapeHtml(formatShortDate(m.away_until))} gacha</span>`
+      : "";
+
     item.innerHTML = `
       <div class="item-left">
         <div class="item-order">#${idx + 1}</div>
@@ -276,6 +307,7 @@ function renderMembers() {
           <div class="item-title">
             ${escapeHtml(m.name)}
             ${isCurrent ? '<span class="item-current-pill">BUGUN</span>' : ""}
+            ${awayBadge}
           </div>
           <div class="item-subtitle">${m.username ? `@${escapeHtml(m.username)}` : "username yo'q"}</div>
         </div>
@@ -1156,7 +1188,7 @@ document.getElementById("btn-confirm-add-member").addEventListener("click", asyn
     return;
   }
 
-  appState.members.push({ name, username });
+  appState.members.push({ name, username, away_from: "", away_until: "" });
   closeModals();
   renderMembers();
   populateMemberSelects();
@@ -1459,6 +1491,111 @@ document.getElementById("btn-confirm-cal-swap")?.addEventListener("click", async
     closeModals();
     appState.selectedSwapDay = null;
     appState.pendingSwapTarget = null;
+    showToast(data.message, "success");
+    await loadAllData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+// ==================== SAFAR / UYDA YO'QLIK MODALI ====================
+
+window.openAwayModal = function (memberId) {
+  const member = appState.members.find((m) => m.id === memberId);
+  if (!member) return;
+  appState.activeAwayMember = member;
+
+  document.getElementById("away-member-name").textContent = member.name;
+  const statusEl = document.getElementById("away-current-status");
+  const clearBtn = document.getElementById("btn-clear-member-away");
+  const fromInput = document.getElementById("input-away-from");
+  const untilInput = document.getElementById("input-away-until");
+
+  if (isMemberAway(member)) {
+    statusEl.textContent = `${formatShortDate(member.away_from)} — ${formatShortDate(member.away_until)} yo'q`;
+    clearBtn.classList.remove("hidden");
+    fromInput.value = member.away_from || getLocalTodayStr();
+    untilInput.value = member.away_until || getLocalTodayStr();
+  } else {
+    statusEl.textContent = "Faol";
+    clearBtn.classList.add("hidden");
+    setAwayPresetDays(7);
+  }
+
+  document.getElementById("modal-member-away")?.classList.remove("hidden");
+};
+
+window.setAwayPresetDays = function (days) {
+  triggerHaptic("selection");
+  const start = new Date();
+  const end = new Date(start);
+  end.setDate(start.getDate() + Math.max(1, days) - 1);
+
+  const fmt = (dt) => {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const d = String(dt.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  };
+  document.getElementById("input-away-from").value = fmt(start);
+  document.getElementById("input-away-until").value = fmt(end);
+};
+
+document.getElementById("btn-confirm-member-away")?.addEventListener("click", async () => {
+  const member = appState.activeAwayMember;
+  if (!member) return;
+  const awayFrom = document.getElementById("input-away-from").value.trim();
+  const awayUntil = document.getElementById("input-away-until").value.trim();
+
+  if (!awayFrom || !awayUntil) {
+    showToast("Boshlanish va tugash sanalarini tanlang", "error");
+    return;
+  }
+
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
+
+    const res = await fetch("/api/set-member-away", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        chat_id: appState.chatId,
+        member_id: member.id,
+        away_from: awayFrom,
+        away_until: awayUntil,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || "Saqlashda xatolik");
+
+    closeModals();
+    showToast(data.message, "success");
+    await loadAllData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+document.getElementById("btn-clear-member-away")?.addEventListener("click", async () => {
+  const member = appState.activeAwayMember;
+  if (!member) return;
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
+
+    const res = await fetch("/api/clear-member-away", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        chat_id: appState.chatId,
+        member_id: member.id,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || "Xatolik");
+
+    closeModals();
     showToast(data.message, "success");
     await loadAllData();
   } catch (err) {

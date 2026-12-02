@@ -89,14 +89,16 @@ async def set_members(chat_id: int, members: List[Dict[str, str]]) -> None:
         for m in members:
             raw_name = str(m.get("name") or "").strip()
             raw_username = str(m.get("username") or "").replace("@", "").strip()
+            away_from = str(m.get("away_from") or "").strip()
+            away_until = str(m.get("away_until") or "").strip()
             if not raw_name and raw_username:
                 raw_name = f"@{raw_username}"
             if not raw_name:
                 continue
             await conn.execute("""
-                INSERT INTO duty_members (chat_id, order_num, name, username)
-                VALUES (?, ?, ?, ?)
-            """, (chat_id, order_idx, raw_name, raw_username))
+                INSERT INTO duty_members (chat_id, order_num, name, username, away_from, away_until)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (chat_id, order_idx, raw_name, raw_username, away_from, away_until))
             order_idx += 1
 
         # Yangi ro'yxat kiritilganda navbatni boshidan boshlash va vaqtinchalik holatlarni tozalash
@@ -306,4 +308,36 @@ async def clear_duty_overrides(chat_id: int) -> None:
     async with get_db_connection() as conn:
         await conn.execute("DELETE FROM duty_overrides WHERE chat_id = ?", (chat_id,))
         await conn.commit()
+
+async def set_member_away(chat_id: int, member_id: int, away_from: str, away_until: str) -> Optional[dict]:
+    """A'zoning safar / uyda yo'q sana oralig'ini saqlaydi."""
+    async with get_db_connection() as conn:
+        await conn.execute("""
+            UPDATE duty_members
+            SET away_from = ?, away_until = ?
+            WHERE id = ? AND chat_id = ?
+        """, (away_from.strip(), away_until.strip(), member_id, chat_id))
+        await conn.commit()
+        async with conn.execute(
+            "SELECT * FROM duty_members WHERE id = ? AND chat_id = ?",
+            (member_id, chat_id)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+async def clear_member_away(chat_id: int, member_id: int) -> Optional[dict]:
+    """A'zoning safar holatini bekor qiladi (navbatga qaytaradi)."""
+    async with get_db_connection() as conn:
+        await conn.execute("""
+            UPDATE duty_members
+            SET away_from = '', away_until = ''
+            WHERE id = ? AND chat_id = ?
+        """, (member_id, chat_id))
+        await conn.commit()
+        async with conn.execute(
+            "SELECT * FROM duty_members WHERE id = ? AND chat_id = ?",
+            (member_id, chat_id)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
 

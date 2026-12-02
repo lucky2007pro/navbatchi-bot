@@ -29,6 +29,7 @@ async def setup_bot_commands(bot: Bot):
         BotCommand(command="navbatchi", description="🧹 Bugungi navbatchi va vazifalar"),
         BotCommand(command="almashtirish", description="🔄 Navbatni 1 martaga almashtirish"),
         BotCommand(command="otkazish", description="⏭️ Navbatni 1 martaga o'tkazib yuborish"),
+        BotCommand(command="safar", description="✈️ Safar / uyda yo'qlik (vaqtincha o'tkazib turish)"),
         BotCommand(command="qaytarish", description="↩️ Navbatchilikni asliga qaytarish"),
         BotCommand(command="jadval", description="📅 To'liq navbatchilar jadvali"),
         BotCommand(command="oylik", description="🗓️ 1 oylik navbatchilik kalendari"),

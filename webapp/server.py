@@ -14,6 +14,8 @@ from services.duty_manager import (
     advance_to_next_duty,
     generate_monthly_schedule,
     swap_duty_dates,
+    set_member_leave,
+    clear_member_leave,
 )
 from webapp.security import validate_telegram_init_data
 
@@ -139,6 +141,11 @@ async def handle_save_group_data(request: web.Request) -> web.Response:
 
     # 1. Navbatchilar ro'yxatini yangilash
     if "members" in data and isinstance(data["members"], list):
+        existing_members = await queries.get_members(chat_id)
+        existing_away_map = {
+            (em.get("name", ""), em.get("username", "")): (em.get("away_from", ""), em.get("away_until", ""))
+            for em in existing_members
+        }
         formatted_members = []
         for m in data["members"]:
             if not isinstance(m, dict):
@@ -148,12 +155,19 @@ async def handle_save_group_data(request: web.Request) -> web.Response:
             if not name and username:
                 name = f"@{username}"
             if name:
-                formatted_members.append({"name": name, "username": username})
+                fallback_from, fallback_until = existing_away_map.get((name, username), ("", ""))
+                away_from = str(m.get("away_from") if m.get("away_from") is not None else fallback_from).strip()
+                away_until = str(m.get("away_until") if m.get("away_until") is not None else fallback_until).strip()
+                formatted_members.append({
+                    "name": name,
+                    "username": username,
+                    "away_from": away_from,
+                    "away_until": away_until,
+                })
 
         if not formatted_members:
             await queries.clear_members(chat_id)
         else:
-            existing_members = await queries.get_members(chat_id)
             old_pairs = [(em.get("name", ""), em.get("username", "")) for em in existing_members]
             new_pairs = [(fm["name"], fm["username"]) for fm in formatted_members]
             if old_pairs != new_pairs:
@@ -312,6 +326,92 @@ async def handle_reset_duty_date(request: web.Request) -> web.Response:
     return web.json_response({
         "success": True,
         "message": f"↩️ {duty_date} asl jadvalga qaytarildi"
+    })
+
+async def handle_set_member_away(request: web.Request) -> web.Response:
+    """A'zoni ma'lum sana oralig'iga safarda (uyda yo'q) deb belgilash API."""
+    try:
+        data = await request.json()
+        chat_id = int(data.get("chat_id"))
+        member_id = int(data.get("member_id"))
+        away_from = str(data.get("away_from") or "").strip()
+        away_until = str(data.get("away_until") or "").strip()
+    except Exception:
+        return web.json_response({"success": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
+
+    if not await check_admin_helper(request, chat_id):
+        return web.json_response({"success": False, "error": "Ruxsat berilmadi!"}, status=403)
+
+    ok, msg, res_data = await set_member_leave(chat_id, member_id, away_from, away_until)
+    if not ok:
+        return web.json_response({"success": False, "error": msg}, status=400)
+
+    bot: Optional[Bot] = request.app.get("bot")
+    if bot is not None and res_data and res_data.get("member"):
+        try:
+            mem = res_data["member"]
+            mem_tag = f"@{html.escape(mem['username'], quote=False)}" if mem.get("username") else html.escape(mem["name"], quote=False)
+            shifted_to = res_data.get("shifted_to")
+            shift_line = ""
+            if shifted_to:
+                sh_tag = f"@{html.escape(shifted_to['username'], quote=False)}" if shifted_to.get("username") else html.escape(shifted_to["name"], quote=False)
+                shift_line = f"\n👉 <b>Bugungi navbat o'tkazildi:</b> {sh_tag}"
+            notify_text = (
+                "✈️ <b>SAFAR / UYDA YO'QLIK BELGILANDI</b>\n\n"
+                f"👤 <b>Xonadosh:</b> {mem_tag}\n"
+                f"📅 <b>Muddat:</b> <code>{html.escape(away_from, quote=False)}</code> — <code>{html.escape(away_until, quote=False)}</code>\n"
+                f"<i>Bu kunlarda navbat avtomatik o'tkazib yuboriladi.</i>"
+                f"{shift_line}"
+            )
+            await bot.send_message(chat_id=chat_id, text=notify_text, parse_mode="HTML")
+        except Exception as notify_err:
+            logger.warning(f"Safar haqida guruhga xabar yuborishda xatolik: {notify_err}")
+
+    return web.json_response({
+        "success": True,
+        "message": msg,
+        "member": res_data["member"] if res_data else None,
+        "shifted_to": res_data.get("shifted_to") if res_data else None,
+    })
+
+async def handle_clear_member_away(request: web.Request) -> web.Response:
+    """A'zoning safar holatini bekor qilish (qaytdi) API."""
+    try:
+        data = await request.json()
+        chat_id = int(data.get("chat_id"))
+        member_id = int(data.get("member_id"))
+    except Exception:
+        return web.json_response({"success": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
+
+    if not await check_admin_helper(request, chat_id):
+        return web.json_response({"success": False, "error": "Ruxsat berilmadi!"}, status=403)
+
+    ok, msg, member = await clear_member_leave(chat_id, member_id)
+    if not ok:
+        return web.json_response({"success": False, "error": msg}, status=400)
+
+    bot: Optional[Bot] = request.app.get("bot")
+    if bot is not None and member:
+        try:
+            mem_tag = f"@{html.escape(member['username'], quote=False)}" if member.get("username") else html.escape(member["name"], quote=False)
+            notify_text = (
+                "✅ <b>XONADOSH SAFARDAN QAYTDI</b>\n\n"
+                f"👤 {mem_tag} yana odatiy navbatchilik jadvaliga qaytarildi."
+            )
+            await bot.send_message(chat_id=chat_id, text=notify_text, parse_mode="HTML")
+        except Exception as notify_err:
+            logger.warning(f"Safardan qaytish haqida xabar yuborishda xatolik: {notify_err}")
+
+    return web.json_response({
+        "success": True,
+        "message": msg,
+        "member": member,
     })
 
 async def check_admin_helper(request: web.Request, chat_id: int) -> bool:
@@ -594,6 +694,8 @@ def create_webapp_app(bot: Bot) -> web.Application:
     app.router.add_get("/api/monthly-schedule", handle_get_monthly_schedule)
     app.router.add_post("/api/swap-duty-dates", handle_swap_duty_dates)
     app.router.add_post("/api/reset-duty-date", handle_reset_duty_date)
+    app.router.add_post("/api/set-member-away", handle_set_member_away)
+    app.router.add_post("/api/clear-member-away", handle_clear_member_away)
 
     # API marshrutlari (Moliya, Ijara, Bozorlik)
     app.router.add_get("/api/finance-data", handle_get_finance_data)

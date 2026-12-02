@@ -90,6 +90,7 @@ HELP_TEXT = """
 🔄 <b>Almashtirish va O'tkazib yuborish (1 martalik):</b>
 • /almashtirish — Navbatni boshqa a'zo bilan 1 martaga almashtirish (keyin joyiga qaytadi)
 • /otkazish — Navbatni 1 martaga o'tkazib yuborish (keyin joyiga qaytadi)
+• /safar — Biror a'zoni safarga (uyda yo'q) deb belgilash va qaytarish
 • /qaytarish — Bir martalik almashish yoki o'tkazishni bekor qilib, asl navbatchiga qaytarish
 
 💰 <b>Kvartira kassasi va xarajatlar:</b>
