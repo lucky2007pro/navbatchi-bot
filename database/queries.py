@@ -113,6 +113,7 @@ async def set_members(chat_id: int, members: List[Dict[str, str]]) -> None:
             UPDATE duty_swap_requests SET status = 'cancelled'
             WHERE chat_id = ? AND status = 'pending'
         """, (chat_id,))
+        await conn.execute("DELETE FROM duty_overrides WHERE chat_id = ?", (chat_id,))
         await conn.commit()
 
 async def get_members(chat_id: int) -> List[dict]:
@@ -141,6 +142,7 @@ async def clear_members(chat_id: int) -> None:
             UPDATE duty_swap_requests SET status = 'cancelled'
             WHERE chat_id = ? AND status = 'pending'
         """, (chat_id,))
+        await conn.execute("DELETE FROM duty_overrides WHERE chat_id = ?", (chat_id,))
         await conn.commit()
 
 async def reset_schedule_progress(chat_id: int) -> None:
@@ -159,6 +161,7 @@ async def reset_schedule_progress(chat_id: int) -> None:
             UPDATE duty_swap_requests SET status = 'cancelled'
             WHERE chat_id = ? AND status = 'pending'
         """, (chat_id,))
+        await conn.execute("DELETE FROM duty_overrides WHERE chat_id = ?", (chat_id,))
         await conn.commit()
 
 # ==================== VAZIFALAR BO'YICHA SO'ROVLAR ====================
@@ -247,5 +250,60 @@ async def update_swap_request_status(request_id: int, status: str) -> None:
         await conn.execute("""
             UPDATE duty_swap_requests SET status = ? WHERE id = ?
         """, (status, request_id))
+        await conn.commit()
+
+# ==================== KALENDAR BO'YICHA KUNLIK O'ZGARISHLAR ====================
+
+async def get_duty_overrides(chat_id: int, start_date: str = "", end_date: str = "") -> Dict[str, dict]:
+    """Belgilangan oraliqdagi kalendar almashtirishlarini {duty_date: dict} ko'rinishida qaytaradi."""
+    async with get_db_connection() as conn:
+        if start_date and end_date:
+            query = """
+                SELECT * FROM duty_overrides
+                WHERE chat_id = ? AND duty_date >= ? AND duty_date <= ?
+            """
+            params = (chat_id, start_date, end_date)
+        else:
+            query = "SELECT * FROM duty_overrides WHERE chat_id = ?"
+            params = (chat_id,)
+        async with conn.execute(query, params) as cursor:
+            rows = await cursor.fetchall()
+            return {row["duty_date"]: dict(row) for row in rows}
+
+async def get_duty_override_for_date(chat_id: int, duty_date: str) -> Optional[dict]:
+    """Ma'lum bir sana uchun kalendar o'zgarishini oladi."""
+    async with get_db_connection() as conn:
+        async with conn.execute(
+            "SELECT * FROM duty_overrides WHERE chat_id = ? AND duty_date = ?",
+            (chat_id, duty_date)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+async def set_duty_override(chat_id: int, duty_date: str, member_id: int, note: str = "") -> None:
+    """Ma'lum bir sana uchun navbatchini belgilaydi yoki yangilaydi."""
+    async with get_db_connection() as conn:
+        await conn.execute("""
+            INSERT INTO duty_overrides (chat_id, duty_date, member_id, note)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(chat_id, duty_date) DO UPDATE SET
+                member_id = excluded.member_id,
+                note = excluded.note
+        """, (chat_id, duty_date, member_id, note))
+        await conn.commit()
+
+async def delete_duty_override(chat_id: int, duty_date: str) -> None:
+    """Ma'lum bir sana uchun kalendar o'zgarishini o'chiradi (asl jadvalga qaytaradi)."""
+    async with get_db_connection() as conn:
+        await conn.execute(
+            "DELETE FROM duty_overrides WHERE chat_id = ? AND duty_date = ?",
+            (chat_id, duty_date)
+        )
+        await conn.commit()
+
+async def clear_duty_overrides(chat_id: int) -> None:
+    """Guruhdagi barcha kalendar o'zgarishlarini tozalaydi."""
+    async with get_db_connection() as conn:
+        await conn.execute("DELETE FROM duty_overrides WHERE chat_id = ?", (chat_id,))
         await conn.commit()
 

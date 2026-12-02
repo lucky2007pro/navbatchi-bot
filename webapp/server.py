@@ -1,15 +1,32 @@
+import html
 import json
 import logging
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 from aiohttp import web
 from aiogram import Bot
 
 from config import BOT_TOKEN, WEBAPP_HOST, WEBAPP_PORT, BASE_DIR
 from database import queries, finance_queries, rating_queries
-from services.duty_manager import get_current_duty_info, advance_to_next_duty
+from services.duty_manager import (
+    get_current_duty_info,
+    advance_to_next_duty,
+    generate_monthly_schedule,
+    swap_duty_dates,
+)
 from webapp.security import validate_telegram_init_data
+
+
+def _check_group_chat_id(chat_id: int) -> Optional[web.Response]:
+    """Web App faqat Telegram guruhlarida (chat_id < 0) ishlashini tekshiradi."""
+    if chat_id >= 0:
+        return web.json_response({
+            "success": False,
+            "code": "GROUP_ONLY",
+            "error": "Smart Kvartira Web App faqat Telegram guruhlarida ishlaydi! Iltimos, guruh ichidagi /webapp tugmasidan oching."
+        }, status=403)
+    return None
 
 logger = logging.getLogger("WebAppServer")
 
@@ -49,6 +66,9 @@ async def handle_get_group_data(request: web.Request) -> web.Response:
         chat_id = int(chat_id_str)
     except ValueError:
         return web.json_response({"success": False, "error": "Noto'g'ri chat_id formati"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
 
     # Foydalanuvchining Telegram initData tekshiruvi
     init_data_raw = request.headers.get("X-Telegram-Init-Data") or request.query.get("init_data", "")
@@ -103,6 +123,9 @@ async def handle_save_group_data(request: web.Request) -> web.Response:
         chat_id = int(chat_id)
     except ValueError:
         return web.json_response({"success": False, "error": "Noto'g'ri chat_id formati"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
 
     # Adminlikni tekshirish (barcha foydalanuvchilar uchun ochiq)
     if not await check_admin_helper(request, chat_id):
@@ -172,6 +195,9 @@ async def handle_next_duty(request: web.Request) -> web.Response:
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri so'rov"}, status=400)
 
+    if err := _check_group_chat_id(chat_id):
+        return err
+
     # Adminlik tekshiruvi (barcha foydalanuvchilar uchun ochiq)
     if not await check_admin_helper(request, chat_id):
         return web.json_response({
@@ -187,6 +213,105 @@ async def handle_next_duty(request: web.Request) -> web.Response:
         "success": True,
         "next_member": next_member,
         "message": f"Navbat muvaffaqiyatli o'tkazildi: {next_member['name']}"
+    })
+
+async def handle_get_monthly_schedule(request: web.Request) -> web.Response:
+    """1 oylik navbatchilik kalendarini olish API."""
+    chat_id_str = request.query.get("chat_id")
+    if not chat_id_str:
+        return web.json_response({"success": False, "error": "chat_id ko'rsatilmadi"}, status=400)
+    try:
+        chat_id = int(chat_id_str)
+    except ValueError:
+        return web.json_response({"success": False, "error": "Noto'g'ri chat_id formati"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
+
+    year_str = request.query.get("year")
+    month_str = request.query.get("month")
+    year = None
+    month = None
+    try:
+        if year_str:
+            year = int(year_str)
+        if month_str:
+            month = int(month_str)
+        if month is not None and not (1 <= month <= 12):
+            raise ValueError("Invalid month")
+    except ValueError:
+        return web.json_response({"success": False, "error": "Noto'g'ri yil yoki oy"}, status=400)
+
+    schedule = await generate_monthly_schedule(chat_id, year=year, month=month)
+    return web.json_response({"success": True, "schedule": schedule})
+
+async def handle_swap_duty_dates(request: web.Request) -> web.Response:
+    """Kalendardagi ikki ish kunining navbatchilarini o'zaro almashtirish API."""
+    try:
+        data = await request.json()
+        chat_id = int(data.get("chat_id"))
+        date1 = str(data.get("date1") or "").strip()
+        date2 = str(data.get("date2") or "").strip()
+        swapped_by = str(data.get("swapped_by") or "").strip()
+    except Exception:
+        return web.json_response({"success": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
+
+    if not swapped_by:
+        init_data_raw = request.headers.get("X-Telegram-Init-Data") or ""
+        validated = validate_telegram_init_data(init_data_raw, BOT_TOKEN) if init_data_raw else None
+        if validated and isinstance(validated.get("user"), dict):
+            swapped_by = validated["user"].get("first_name", "")
+
+    ok, msg, swap_info = await swap_duty_dates(chat_id, date1, date2, swapped_by=swapped_by)
+    if not ok:
+        return web.json_response({"success": False, "error": msg}, status=400)
+
+    bot: Optional[Bot] = request.app.get("bot")
+    if bot is not None and swap_info:
+        try:
+            m1 = swap_info["member1"]
+            m2 = swap_info["member2"]
+            m1_tag = f"@{html.escape(m1['username'], quote=False)}" if m1.get("username") else html.escape(m1["name"], quote=False)
+            m2_tag = f"@{html.escape(m2['username'], quote=False)}" if m2.get("username") else html.escape(m2["name"], quote=False)
+            by_line = f"\n👤 <i>Amalga oshirdi: {html.escape(swapped_by, quote=False)}</i>" if swapped_by else ""
+            notify_text = (
+                "🔄 <b>KALENDARDAN NAVBAT ALMASHTIRILDI!</b>\n\n"
+                f"📅 <b>{html.escape(date1, quote=False)}:</b> {m1_tag} ➡️ <b>{m2_tag}</b>\n"
+                f"📅 <b>{html.escape(date2, quote=False)}:</b> {m2_tag} ➡️ <b>{m1_tag}</b>"
+                f"{by_line}"
+            )
+            await bot.send_message(chat_id=chat_id, text=notify_text, parse_mode="HTML")
+        except Exception as notify_err:
+            logger.warning(f"Almashtirish haqida guruhga xabar yuborishda xatolik: {notify_err}")
+
+    return web.json_response({
+        "success": True,
+        "message": msg,
+        "swap": swap_info
+    })
+
+async def handle_reset_duty_date(request: web.Request) -> web.Response:
+    """Kalendarda almashtirilgan kunni asl jadvalga qaytarish API."""
+    try:
+        data = await request.json()
+        chat_id = int(data.get("chat_id"))
+        duty_date = str(data.get("duty_date") or "").strip()
+    except Exception:
+        return web.json_response({"success": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
+
+    if not duty_date:
+        return web.json_response({"success": False, "error": "duty_date ko'rsatilmadi"}, status=400)
+
+    await queries.delete_duty_override(chat_id, duty_date)
+    return web.json_response({
+        "success": True,
+        "message": f"↩️ {duty_date} asl jadvalga qaytarildi"
     })
 
 async def check_admin_helper(request: web.Request, chat_id: int) -> bool:
@@ -205,6 +330,9 @@ async def handle_get_finance_data(request: web.Request) -> web.Response:
         chat_id = int(chat_id_str)
     except ValueError:
         return web.json_response({"success": False, "error": "Noto'g'ri chat_id"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
 
     fund_balance = await finance_queries.get_fund_balance(chat_id)
     month_expense = await finance_queries.get_month_expense_total(chat_id)
@@ -240,6 +368,9 @@ async def handle_add_fund_income(request: web.Request) -> web.Response:
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri ma'lumotlar"}, status=400)
 
+    if err := _check_group_chat_id(chat_id):
+        return err
+
     if not member_name or amount <= 0:
         return web.json_response({"success": False, "error": "A'zo ismi va to'g'ri summa kiritilishi shart"}, status=400)
 
@@ -261,6 +392,9 @@ async def handle_add_fund_withdrawal(request: web.Request) -> web.Response:
         note = str(data.get("note") or "").strip()
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri ma'lumotlar"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
 
     if not member_name or amount <= 0:
         return web.json_response({"success": False, "error": "Kim olgani va to'g'ri summa kiritilishi shart"}, status=400)
@@ -288,6 +422,9 @@ async def handle_reset_fund(request: web.Request) -> web.Response:
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri so'rov"}, status=400)
 
+    if err := _check_group_chat_id(chat_id):
+        return err
+
     old_balance = await finance_queries.reset_fund_balance(chat_id, clear_all=clear_all, reset_by=reset_by)
     return web.json_response({
         "success": True,
@@ -303,6 +440,9 @@ async def handle_delete_fund_transaction(request: web.Request) -> web.Response:
         tx_id = int(data.get("tx_id"))
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
 
     success = await finance_queries.delete_fund_transaction(tx_id, chat_id)
     new_balance = await finance_queries.get_fund_balance(chat_id)
@@ -320,6 +460,9 @@ async def handle_delete_expense(request: web.Request) -> web.Response:
         expense_id = int(data.get("expense_id"))
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri so'rov"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
 
     success = await finance_queries.delete_expense(expense_id, chat_id)
     new_balance = await finance_queries.get_fund_balance(chat_id)
@@ -344,6 +487,9 @@ async def handle_add_expense(request: web.Request) -> web.Response:
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri ma'lumotlar"}, status=400)
 
+    if err := _check_group_chat_id(chat_id):
+        return err
+
     if not title or amount <= 0 or not paid_by:
         return web.json_response({"success": False, "error": "Xarajat nomi, summa va to'lovchi kiritilishi shart"}, status=400)
 
@@ -366,6 +512,9 @@ async def handle_update_rent_settings(request: web.Request) -> web.Response:
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri ma'lumotlar"}, status=400)
 
+    if err := _check_group_chat_id(chat_id):
+        return err
+
     if not await check_admin_helper(request, chat_id):
         return web.json_response({"success": False, "error": "Faqat adminlar ijara sozlamalarini o'zgartira oladi"}, status=403)
 
@@ -382,6 +531,9 @@ async def handle_toggle_rent_payment(request: web.Request) -> web.Response:
         amount = int(data.get("amount") or 0)
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri ma'lumotlar"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
 
     if not await check_admin_helper(request, chat_id):
         return web.json_response({"success": False, "error": "Faqat admin to'lov holatini o'zgartira oladi"}, status=403)
@@ -401,6 +553,9 @@ async def handle_shopping_item(request: web.Request) -> web.Response:
         action = str(data.get("action") or "").strip()
     except Exception:
         return web.json_response({"success": False, "error": "Noto'g'ri ma'lumotlar"}, status=400)
+
+    if err := _check_group_chat_id(chat_id):
+        return err
 
     if action == "add":
         title = str(data.get("title") or "").strip()
@@ -431,11 +586,14 @@ def create_webapp_app(bot: Bot) -> web.Application:
     app = web.Application(middlewares=[cors_middleware])
     app["bot"] = bot
 
-    # API marshrutlari (Navbatchilik)
+    # API marshrutlari (Navbatchilik va Kalendar)
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/group-data", handle_get_group_data)
     app.router.add_post("/api/save-group-data", handle_save_group_data)
     app.router.add_post("/api/next-duty", handle_next_duty)
+    app.router.add_get("/api/monthly-schedule", handle_get_monthly_schedule)
+    app.router.add_post("/api/swap-duty-dates", handle_swap_duty_dates)
+    app.router.add_post("/api/reset-duty-date", handle_reset_duty_date)
 
     # API marshrutlari (Moliya, Ijara, Bozorlik)
     app.router.add_get("/api/finance-data", handle_get_finance_data)

@@ -36,33 +36,24 @@ def is_valid_webapp_url(url: str) -> bool:
 
 def get_webapp_keyboard(chat_id: int, extra_buttons: Optional[list] = None) -> Optional[InlineKeyboardMarkup]:
     """
-    Guruh yoki shaxsiy chat uchun Web App ochish tugmasini va qo'shimcha tugmalarni yaratadi.
-    Agar WEBAPP_URL yaroqsiz bo'lsa (masalan http://localhost:8080), Telegram xatolik bermasligi
-    uchun faqat extra_buttons ni o'zini qaytaradi (yoki None).
+    Guruh uchun Web App ochish tugmasini va qo'shimcha tugmalarni yaratadi.
+    Web App faqat Telegram guruhlarida (chat_id < 0) ishlaydi — shaxsiy chatlarda tugma qo'shilmaydi.
     """
     rows = []
     if extra_buttons:
         rows.extend(extra_buttons)
 
     raw_url = getattr(config, "WEBAPP_URL", "") or ""
-    if is_valid_webapp_url(raw_url):
+    if chat_id < 0 and is_valid_webapp_url(raw_url):
         sep = "&" if "?" in raw_url else "?"
         webapp_url = f"{raw_url}{sep}chat_id={chat_id}"
-        if chat_id < 0:
-            # Guruhlarda inline tugmaga 'web_app' ruxsat berilmaydi (BUTTON_TYPE_INVALID), 'url' ishlatiladi
-            rows.append([
-                InlineKeyboardButton(
-                    text="📱 Smart Kvartira Web App",
-                    url=webapp_url
-                )
-            ])
-        else:
-            rows.append([
-                InlineKeyboardButton(
-                    text="📱 Smart Kvartira Web App",
-                    web_app=WebAppInfo(url=webapp_url)
-                )
-            ])
+        # Guruhlarda inline tugmaga 'web_app' ruxsat berilmaydi (BUTTON_TYPE_INVALID), 'url' ishlatiladi
+        rows.append([
+            InlineKeyboardButton(
+                text="📱 Smart Kvartira Web App",
+                url=webapp_url
+            )
+        ])
 
     if not rows:
         return None
@@ -92,6 +83,7 @@ HELP_TEXT = """
 🧹 <b>Navbatchilik ma'lumotlari:</b>
 • /navbatchi — Bugungi navbatchi va vazifalar ro'yxati
 • /jadval — To'liq navbatchilar navbati va ro'yxati
+• /oylik — 1 oylik navbatchilik kalendari
 • /vazifalar — Guruhdagi kunlik vazifalar ro'yxati
 • /reyting — Xonadoshlar navbatchilik reytingi
 
@@ -143,8 +135,16 @@ async def cmd_start(message: types.Message):
 
 @router.message(Command("webapp"))
 async def cmd_webapp(message: types.Message):
-    """Web App ni ochish buyrug'i."""
-    raw_title = message.chat.title or message.from_user.first_name or "Smart Kvartira"
+    """Web App ni ochish buyrug'i (faqat guruhlarda ishlaydi)."""
+    if message.chat.type == ChatType.PRIVATE or message.chat.id >= 0:
+        await message.answer(
+            "🔒 <b>Smart Kvartira Web App faqat Telegram guruhlarida ishlaydi!</b>\n\n"
+            "Botni kvartira guruhingizga qo'shing va guruh ichida <code>/webapp</code> buyrug'ini yuboring.",
+            parse_mode="HTML"
+        )
+        return
+
+    raw_title = message.chat.title or "Smart Kvartira"
     await queries.register_or_update_group(message.chat.id, raw_title)
     safe_title = esc_html(raw_title)
     kb = get_webapp_keyboard(message.chat.id)
@@ -156,7 +156,7 @@ async def cmd_webapp(message: types.Message):
         )
     else:
         await message.answer(
-            f"ℹ️ Web App manzili (HTTPS) hali sozlanmagan. Barcha funksiyalardan bot buyruqlari orqali foydalanishingiz mumkin (/help).",
+            "ℹ️ Web App manzili (HTTPS) hali sozlanmagan. Barcha funksiyalardan bot buyruqlari orqali foydalanishingiz mumkin (/help).",
             parse_mode="HTML"
         )
 

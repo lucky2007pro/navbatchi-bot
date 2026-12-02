@@ -179,5 +179,19 @@ async def init_db():
             )
         """)
 
+        # 8. Kalendar bo'yicha kunma-kun navbatchilik almashtirishlari
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS duty_overrides (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                duty_date TEXT NOT NULL,
+                member_id INTEGER NOT NULL,
+                note TEXT DEFAULT '',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(chat_id, duty_date),
+                FOREIGN KEY (chat_id) REFERENCES groups (chat_id) ON DELETE CASCADE
+            )
+        """)
+
         await conn.commit()
     logger.info("Ma'lumotlar bazasi jadvallari muvaffaqiyatli ishga tushirildi.")

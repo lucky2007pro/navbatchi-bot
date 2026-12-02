@@ -33,6 +33,13 @@ let appState = {
   rentSettings: { total_amount: 0, due_day: 5 },
   rentStatus: [],
   shoppingItems: [],
+
+  // 1 oylik kalendar va kun almashtirish
+  calYear: null,
+  calMonth: null,
+  monthlySchedule: null,
+  selectedSwapDay: null,
+  pendingSwapTarget: null,
 };
 
 // URL parametrlarini o'qish
@@ -76,14 +83,16 @@ function closeModals() {
 
 // Barcha ma'lumotlarni yuklash (Guruh + Moliya)
 async function loadAllData() {
-  let chatId = getUrlParam("chat_id");
-  if (!chatId && tg?.initDataUnsafe?.user?.id) {
-    chatId = tg.initDataUnsafe.user.id;
+  const rawChatId = getUrlParam("chat_id");
+  const parsedChatId = rawChatId ? Number(rawChatId) : NaN;
+  if (!rawChatId || Number.isNaN(parsedChatId) || parsedChatId >= 0) {
+    showError(
+      "Faqat guruhlar uchun 🔒",
+      "Smart Kvartira Web App shaxsiy chatda ishlamaydi. Iltimos, bot qo'shilgan Telegram guruhiga kiring va /webapp tugmasini bosing."
+    );
+    return;
   }
-  if (!chatId) {
-    chatId = 1;
-  }
-  appState.chatId = chatId;
+  appState.chatId = String(parsedChatId);
 
   const loadingSpinner = document.getElementById("loading-spinner");
   const mainContent = document.getElementById("main-content");
@@ -94,7 +103,7 @@ async function loadAllData() {
     if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
 
     // 1. Guruh va Navbatchilik ma'lumotlari
-    const resGroup = await fetch(`/api/group-data?chat_id=${encodeURIComponent(chatId)}`, { headers });
+    const resGroup = await fetch(`/api/group-data?chat_id=${encodeURIComponent(appState.chatId)}`, { headers });
     const dataGroup = await resGroup.json();
     if (!resGroup.ok || !dataGroup.success) {
       throw new Error(dataGroup.error || "Guruh ma'lumotlarini yuklab bo'lmadi.");
@@ -109,7 +118,7 @@ async function loadAllData() {
     appState.ratings = dataGroup.ratings || [];
 
     // 2. Moliya va Bozorlik ma'lumotlari
-    const resFinance = await fetch(`/api/finance-data?chat_id=${encodeURIComponent(chatId)}`, { headers });
+    const resFinance = await fetch(`/api/finance-data?chat_id=${encodeURIComponent(appState.chatId)}`, { headers });
     const dataFinance = await resFinance.json();
     if (resFinance.ok && dataFinance.success) {
       appState.fundBalance = dataFinance.fund_balance || 0;
@@ -120,6 +129,9 @@ async function loadAllData() {
       appState.rentStatus = dataFinance.rent_status || [];
       appState.shoppingItems = dataFinance.shopping_items || [];
     }
+
+    // 3. 1 oylik kalendar jadvali
+    await loadMonthlySchedule(appState.calYear, appState.calMonth, false);
 
     renderAll();
 
@@ -146,6 +158,7 @@ function showError(title, desc) {
 function renderAll() {
   renderHeader();
   renderCurrentDuty();
+  renderCalendar();
   renderMembers();
   renderTasks();
   renderRatings();
@@ -1202,6 +1215,238 @@ function escapeHtml(text) {
   div.textContent = text;
   return div.innerHTML;
 }
+
+// ==================== 1 OYLIK KALENDAR VA KUN ALMASHTIRISH ====================
+
+const UZ_MONTH_NAMES = {
+  1: "Yanvar", 2: "Fevral", 3: "Mart", 4: "Aprel",
+  5: "May", 6: "Iyun", 7: "Iyul", 8: "Avgust",
+  9: "Sentabr", 10: "Oktabr", 11: "Noyabr", 12: "Dekabr",
+};
+
+async function loadMonthlySchedule(year = null, month = null, shouldRender = true) {
+  if (!appState.chatId) return;
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
+
+    let url = `/api/monthly-schedule?chat_id=${encodeURIComponent(appState.chatId)}`;
+    if (year && month) {
+      url += `&year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`;
+    }
+    const res = await fetch(url, { headers });
+    const data = await res.json();
+    if (res.ok && data.success && data.schedule) {
+      appState.monthlySchedule = data.schedule;
+      appState.calYear = data.schedule.year;
+      appState.calMonth = data.schedule.month;
+      if (shouldRender) renderCalendar();
+    }
+  } catch (err) {
+    console.error("Kalendar yuklashda xatolik:", err);
+  }
+}
+
+function updateCalendarSwapBanner() {
+  const banner = document.getElementById("cal-swap-banner");
+  const textEl = document.getElementById("cal-swap-banner-text");
+  const resetBtn = document.getElementById("btn-cal-reset-date");
+  if (!banner || !textEl || !resetBtn) return;
+
+  const sel = appState.selectedSwapDay;
+  if (!sel) {
+    banner.classList.add("hidden");
+    resetBtn.classList.add("hidden");
+    return;
+  }
+
+  banner.classList.remove("hidden");
+  textEl.innerHTML = `📌 <b>${escapeHtml(sel.date)} (${escapeHtml(sel.member_name || "?")})</b> tanlandi — endi almashtirmoqchi bo'lgan 2-kunni bosing.`;
+  if (sel.is_swapped) {
+    resetBtn.classList.remove("hidden");
+  } else {
+    resetBtn.classList.add("hidden");
+  }
+}
+
+function renderCalendar() {
+  const grid = document.getElementById("calendar-grid");
+  const label = document.getElementById("cal-month-label");
+  if (!grid || !label) return;
+
+  updateCalendarSwapBanner();
+
+  const sched = appState.monthlySchedule;
+  if (!sched || !Array.isArray(sched.days) || sched.days.length === 0) {
+    label.textContent = "Kalendar";
+    grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;"><p>Navbatchilar ro'yxatini kiriting.</p></div>`;
+    return;
+  }
+
+  label.textContent = `${UZ_MONTH_NAMES[sched.month] || sched.month} ${sched.year}`;
+  grid.innerHTML = "";
+
+  // 1-kun haftaning qaysi kuniga to'g'ri kelishini hisoblab bo'sh katakchalar qo'shamiz (0=Du..6=Ya)
+  const leadingEmpty = sched.days[0].weekday || 0;
+  for (let i = 0; i < leadingEmpty; i++) {
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "cal-cell-empty";
+    grid.appendChild(emptyEl);
+  }
+
+  sched.days.forEach((dayInfo) => {
+    const cell = document.createElement("div");
+    const isSelected = appState.selectedSwapDay && appState.selectedSwapDay.date === dayInfo.date;
+    const classes = ["cal-cell"];
+    if (dayInfo.is_today) classes.push("is-today");
+    if (dayInfo.is_past) classes.push("is-past");
+    if (!dayInfo.is_workday) classes.push("is-off");
+    if (dayInfo.is_swapped) classes.push("is-swapped");
+    if (isSelected) classes.push("is-selected");
+    cell.className = classes.join(" ");
+
+    const topRow = document.createElement("div");
+    topRow.className = "cal-day-top";
+    const daySpan = document.createElement("span");
+    daySpan.textContent = String(dayInfo.day);
+    topRow.appendChild(daySpan);
+    if (dayInfo.is_swapped) {
+      const iconSpan = document.createElement("span");
+      iconSpan.textContent = "🔄";
+      topRow.appendChild(iconSpan);
+    }
+
+    const nameDiv = document.createElement("div");
+    nameDiv.className = "cal-member-name";
+    if (!dayInfo.is_workday) {
+      nameDiv.textContent = "Dam";
+    } else if (dayInfo.member_name) {
+      nameDiv.textContent = dayInfo.member_name;
+    } else {
+      nameDiv.textContent = "—";
+    }
+
+    cell.appendChild(topRow);
+    cell.appendChild(nameDiv);
+
+    if (dayInfo.is_workday && !dayInfo.is_past && dayInfo.member_id) {
+      cell.addEventListener("click", () => handleCalendarDayClick(dayInfo));
+    }
+
+    grid.appendChild(cell);
+  });
+}
+
+function handleCalendarDayClick(dayInfo) {
+  triggerHaptic("selection");
+  const sel = appState.selectedSwapDay;
+
+  if (!sel) {
+    appState.selectedSwapDay = dayInfo;
+    renderCalendar();
+    return;
+  }
+
+  if (sel.date === dayInfo.date) {
+    appState.selectedSwapDay = null;
+    renderCalendar();
+    return;
+  }
+
+  if (sel.member_id === dayInfo.member_id) {
+    showToast("Bir xil navbatchining kunlarini almashtirib bo'lmaydi", "error");
+    return;
+  }
+
+  appState.pendingSwapTarget = dayInfo;
+  const summaryEl = document.getElementById("cal-swap-summary");
+  if (summaryEl) {
+    summaryEl.innerHTML =
+      `📅 <b>${escapeHtml(sel.date)}</b> (<b>${escapeHtml(sel.member_name)}</b>)<br>` +
+      `⬆️⬇️ o'zaro almashadi:<br>` +
+      `📅 <b>${escapeHtml(dayInfo.date)}</b> (<b>${escapeHtml(dayInfo.member_name)}</b>)<br><br>` +
+      `<span style="font-size:0.82rem; color:var(--text-secondary);">Tasdiqlangach guruhga ham bildirishnoma yuboriladi.</span>`;
+  }
+  document.getElementById("modal-cal-swap")?.classList.remove("hidden");
+}
+
+document.getElementById("btn-cal-prev")?.addEventListener("click", async () => {
+  if (!appState.calYear || !appState.calMonth) return;
+  let y = appState.calYear;
+  let m = appState.calMonth - 1;
+  if (m < 1) { m = 12; y -= 1; }
+  await loadMonthlySchedule(y, m, true);
+});
+
+document.getElementById("btn-cal-next")?.addEventListener("click", async () => {
+  if (!appState.calYear || !appState.calMonth) return;
+  let y = appState.calYear;
+  let m = appState.calMonth + 1;
+  if (m > 12) { m = 1; y += 1; }
+  await loadMonthlySchedule(y, m, true);
+});
+
+document.getElementById("btn-cal-cancel-swap")?.addEventListener("click", () => {
+  appState.selectedSwapDay = null;
+  appState.pendingSwapTarget = null;
+  renderCalendar();
+});
+
+document.getElementById("btn-cal-reset-date")?.addEventListener("click", async () => {
+  const sel = appState.selectedSwapDay;
+  if (!sel) return;
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
+
+    const res = await fetch("/api/reset-duty-date", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ chat_id: appState.chatId, duty_date: sel.date }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || "Xatolik");
+
+    appState.selectedSwapDay = null;
+    showToast(data.message, "success");
+    await loadAllData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+document.getElementById("btn-confirm-cal-swap")?.addEventListener("click", async () => {
+  const sel = appState.selectedSwapDay;
+  const target = appState.pendingSwapTarget;
+  if (!sel || !target) return;
+
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
+
+    const swappedBy = tg?.initDataUnsafe?.user?.first_name || "";
+    const res = await fetch("/api/swap-duty-dates", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        chat_id: appState.chatId,
+        date1: sel.date,
+        date2: target.date,
+        swapped_by: swappedBy,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || "Almashtirishda xatolik");
+
+    closeModals();
+    appState.selectedSwapDay = null;
+    appState.pendingSwapTarget = null;
+    showToast(data.message, "success");
+    await loadAllData();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
 
 // Boshlang'ich yuklash
 document.addEventListener("DOMContentLoaded", loadAllData);

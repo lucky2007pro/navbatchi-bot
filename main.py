@@ -6,7 +6,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, BotCommandScopeDefault, MenuButtonWebApp, WebAppInfo
+from aiogram.types import BotCommand, BotCommandScopeDefault, MenuButtonDefault
 
 from config import BOT_TOKEN, WEBAPP_URL
 from database.db import init_db
@@ -31,6 +31,7 @@ async def setup_bot_commands(bot: Bot):
         BotCommand(command="otkazish", description="⏭️ Navbatni 1 martaga o'tkazib yuborish"),
         BotCommand(command="qaytarish", description="↩️ Navbatchilikni asliga qaytarish"),
         BotCommand(command="jadval", description="📅 To'liq navbatchilar jadvali"),
+        BotCommand(command="oylik", description="🗓️ 1 oylik navbatchilik kalendari"),
         BotCommand(command="vazifalar", description="📋 Kunlik vazifalar ro'yxati"),
         BotCommand(command="keyingi", description="👉 Navbatni keyingisiga surish"),
         BotCommand(command="webapp", description="📱 Smart Kvartira Web App"),
@@ -47,19 +48,11 @@ async def setup_bot_commands(bot: Bot):
     ]
     await bot.set_my_commands(commands, scope=BotCommandScopeDefault())
 
-    # Pastki chap burchakdagi doimiy Web App menyu tugmasini o'rnatish
-    from handlers.common import is_valid_webapp_url
-    if is_valid_webapp_url(WEBAPP_URL):
-        try:
-            await bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(
-                    text="Smart Kvartira",
-                    web_app=WebAppInfo(url=WEBAPP_URL)
-                )
-            )
-            logger.info(f"Burchakdagi Web App menyu tugmasi o'rnatildi: {WEBAPP_URL}")
-        except Exception as e:
-            logger.warning(f"Menu Button o'rnatishda xatolik: {e}")
+    # Web App faqat guruhlar ichida ishlaydi — shaxsiy chat burchagidagi menyu tugmasini olib tashlaymiz
+    try:
+        await bot.set_chat_menu_button(menu_button=MenuButtonDefault())
+    except Exception as e:
+        logger.warning(f"Menu Button tozalashda xatolik: {e}")
 
 async def main():
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":

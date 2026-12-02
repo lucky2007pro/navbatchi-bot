@@ -133,7 +133,7 @@ async def run_all_e2e_tests():
     grp_kb = common.get_webapp_keyboard(chat_id)
     assert grp_kb is not None and grp_kb.inline_keyboard[0][0].url == f"https://kvartira.example.com?chat_id={chat_id}"
     priv_kb = common.get_webapp_keyboard(12345)
-    assert priv_kb is not None and priv_kb.inline_keyboard[0][0].web_app.url == "https://kvartira.example.com?chat_id=12345"
+    assert priv_kb is None, "Web App shaxsiy chatda chiqmasligi kerak!"
     duty_kb_https = duty_actions.get_duty_keyboard(chat_id, has_temp=True)
     assert len(duty_kb_https.inline_keyboard) == 3  # swap/skip + reset + webapp
     config.WEBAPP_URL = "http://localhost:8080"
@@ -445,12 +445,13 @@ async def run_all_e2e_tests():
 
     print("   ✅ Web App barcha HTTP API endpointlari va statik fayllari xatosiz ishladi.")
 
-    # 8. Qolgan barcha bot buyruqlari (/start, /help, /webapp, /vaqt, /kunlar, /keyingi, /otkazish, /tozalash) va Ijara scheduler testi
+    # 8. Qolgan barcha bot buyruqlari (/start, /help, /webapp, /oylik, /vaqt, /kunlar, /keyingi, /otkazish, /tozalash) va Ijara scheduler testi
     print("8. Qolgan barcha buyruqlar va ijara eslatmasi scheduler testi...")
     for cmd_t, fn in [
         ("/start", common.cmd_start),
         ("/help", common.cmd_help),
         ("/webapp", common.cmd_webapp),
+        ("/oylik", group.cmd_oylik),
         ("/vaqt 08:30", admin.cmd_vaqt),
         ("/kunlar", admin.cmd_kunlar),
         ("/keyingi", admin.cmd_keyingi),
@@ -460,6 +461,11 @@ async def run_all_e2e_tests():
         m = make_fake_message(cmd_t, chat_id=chat_id)
         await fn(m)
         assert len(m._sent) >= 1
+
+    # Shaxsiy chatda /webapp rad etilishi testi
+    m_priv_web = make_fake_message("/webapp", chat_id=12345, chat_type=ChatType.PRIVATE)
+    await common.cmd_webapp(m_priv_web)
+    assert "faqat Telegram guruhlarida" in m_priv_web._sent[0]["text"]
 
     # Skip tasdiqlash callback testi (usernamesiz a'zolar bilan)
     db_mems_now = await queries.get_members(chat_id)
@@ -476,6 +482,79 @@ async def run_all_e2e_tests():
     rent_msgs = [m for m in bot_messages if m.get("chat_id") == chat_id]
     assert len(rent_msgs) == 1 and "KVARTIRA IJARASI TO'LOVI ESLATMASI" in rent_msgs[0]["text"]
     print("   ✅ Qolgan barcha komandalar, callbacklar va ijara eslatmasi 100% ishladi.")
+
+    # 9. 1 oylik kalendar, kunma-kun almashtirish va Web App faqat guruhlarda ishlashi testi
+    print("9. 1 oylik kalendar, kun almashtirish va GROUP_ONLY cheklovi testi...")
+    await queries.set_members(chat_id, [
+        {"name": "Ali", "username": "ali"},
+        {"name": "Vali", "username": "vali"},
+        {"name": "Sardor", "username": ""},
+    ])
+    await queries.update_group_settings(chat_id, work_days="all", is_active=1)
+
+    app2 = create_webapp_app(mock_bot)
+    sock2 = os.path.join(tempfile.gettempdir(), f"navbatchi_cal_{os.getpid()}.sock")
+    if os.path.exists(sock2):
+        os.remove(sock2)
+    runner2 = web.AppRunner(app2)
+    await runner2.setup()
+    await web.UnixSite(runner2, sock2).start()
+    try:
+        conn2 = aiohttp.UnixConnector(path=sock2)
+        async with aiohttp.ClientSession(connector=conn2) as client:
+            base = "http://localhost"
+
+            # A) Shaxsiy chat (chat_id >= 0) API orqali rad etilishi
+            r_priv = await client.get(f"{base}/api/group-data?chat_id=12345")
+            assert r_priv.status == 403
+            assert (await r_priv.json())["code"] == "GROUP_ONLY"
+
+            r_priv_save = await client.post(f"{base}/api/save-group-data", json={"chat_id": 12345, "members": []})
+            assert r_priv_save.status == 403
+            assert (await r_priv_save.json())["code"] == "GROUP_ONLY"
+
+            # B) 1 oylik kalendarni olish
+            r_cal = await client.get(f"{base}/api/monthly-schedule?chat_id={chat_id}")
+            assert r_cal.status == 200
+            cal_data = (await r_cal.json())["schedule"]
+            future_workdays = [d for d in cal_data["days"] if d["is_workday"] and not d["is_past"]]
+            assert len(future_workdays) >= 2
+            d_today = future_workdays[0]
+            d_other = next(d for d in future_workdays[1:] if d["member_id"] != d_today["member_id"])
+
+            # C) O'xshash sana va o'xshash a'zo rad etilishi
+            r_same = await client.post(f"{base}/api/swap-duty-dates", json={
+                "chat_id": chat_id, "date1": d_today["date"], "date2": d_today["date"]
+            })
+            assert r_same.status == 400
+
+            # D) Ikki kunni almashtirish (bugun <-> boshqa kun)
+            bot_messages.clear()
+            r_swap = await client.post(f"{base}/api/swap-duty-dates", json={
+                "chat_id": chat_id, "date1": d_today["date"], "date2": d_other["date"], "swapped_by": "Ali"
+            })
+            assert r_swap.status == 200
+            assert (await r_swap.json())["success"] is True
+
+            # Guruhga bildirishnoma yuborilganini tekshirish
+            assert any("KALENDARDAN NAVBAT ALMASHTIRILDI" in m["text"] for m in bot_messages if m.get("chat_id") == chat_id)
+
+            # Bugungi navbatchi o'zgarganini tekshirish
+            if d_today["is_today"]:
+                cur_after, _, _ = await duty_manager.get_current_duty_info(chat_id)
+                assert cur_after["id"] == d_other["member_id"]
+                assert cur_after["temp_duty_type"] == "calendar_swap"
+
+            # E) Kalendar kunini asl holiga qaytarish
+            r_rst = await client.post(f"{base}/api/reset-duty-date", json={
+                "chat_id": chat_id, "duty_date": d_today["date"]
+            })
+            assert r_rst.status == 200 and (await r_rst.json())["success"] is True
+    finally:
+        await runner2.cleanup()
+        if os.path.exists(sock2):
+            os.remove(sock2)
+    print("   ✅ Kalendar, kun almashtirish, guruh bildirishnomasi va GROUP_ONLY cheklovi 100% ishladi.")
 
     if os.path.exists(TMP_DB):
         os.remove(TMP_DB)

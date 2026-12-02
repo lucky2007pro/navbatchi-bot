@@ -1,7 +1,27 @@
+import calendar
 import html
 import re
+from datetime import date, datetime, timedelta
 from typing import List, Dict, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+from config import TIMEZONE
 from database import queries
+
+
+def _today_local() -> date:
+    return datetime.now(ZoneInfo(TIMEZONE)).date()
+
+
+def is_work_day_setting(work_days_setting: str, weekday: int) -> bool:
+    """weekday: 0=Dushanba .. 6=Yakshanba."""
+    if work_days_setting == "all":
+        return True
+    if work_days_setting == "workdays":
+        return weekday < 5
+    if work_days_setting == "workdays_sat":
+        return weekday < 6
+    return True
 
 
 def _esc(val) -> str:
@@ -110,6 +130,22 @@ async def get_current_duty_info(chat_id: int) -> Tuple[Optional[dict], List[dict
     current_index = (group.get("current_index") or 0) % len(members)
     original_member = members[current_index]
 
+    # 1. Bugungi sana uchun kalendar almashtiruvi (duty_overrides) bormi?
+    today_str = _today_local().strftime("%Y-%m-%d")
+    override = await queries.get_duty_override_for_date(chat_id, today_str)
+    if override:
+        ov_member = next((m for m in members if m["id"] == override["member_id"]), None)
+        if ov_member:
+            current_member = dict(ov_member)
+            current_member["is_temporary"] = ov_member["id"] != original_member["id"]
+            current_member["temp_duty_type"] = "calendar_swap"
+            current_member["original_member"] = original_member
+            current_member["swap_note"] = override.get("note", "")
+            return current_member, members, current_index
+        else:
+            await queries.delete_duty_override(chat_id, today_str)
+
+    # 2. Bot tugmalari orqali 1 martalik swap / skip
     temp_duty_id = group.get("temp_duty_member_id")
     if temp_duty_id:
         temp_member = next((m for m in members if m["id"] == temp_duty_id), None)
@@ -167,6 +203,8 @@ async def build_duty_message(chat_id: int, is_automatic: bool = False, rating_su
         orig_tag = f"@{_esc(orig_raw_user)}" if orig_raw_user else _esc(orig_raw_name)
         if current_member.get("temp_duty_type") == "swap":
             temp_note = f"\n🔄 <i>(Navbat <b>{orig_tag}</b> bilan 1 martaga almashildi. Keyingi navbatda joyiga qaytadi)</i>"
+        elif current_member.get("temp_duty_type") == "calendar_swap":
+            temp_note = f"\n🔄 <i>(Kalendar orqali <b>{orig_tag}</b> bilan almashildi)</i>"
         elif current_member.get("temp_duty_type") == "skip":
             temp_note = f"\n⏭️ <i>(<b>{orig_tag}</b> bugungi navbatini 1 martaga o'tkazib yubordi. Keyingi navbatda joyiga qaytadi)</i>"
 
@@ -271,3 +309,183 @@ async def advance_to_next_duty(chat_id: int, notify_date: Optional[str] = None) 
     new_index = (current_index + 1) % len(members)
     await queries.update_group_index(chat_id, new_index, last_date=notify_date)
     return members[new_index]
+
+
+def _workday_offset_from_today(target_day: date, today: date, work_days: str) -> Optional[int]:
+    """
+    Berilgan ish kuni `target_day` ning `today` ga nisbatan navbat qadamini (indeks siljishini) hisoblaydi.
+    Dam olish kuni bo'lsa None qaytaradi.
+    """
+    if not is_work_day_setting(work_days, target_day.weekday()):
+        return None
+
+    if target_day == today:
+        return 0
+
+    today_is_work = is_work_day_setting(work_days, today.weekday())
+    if target_day > today:
+        count = 0
+        cur = today + timedelta(days=1)
+        while cur <= target_day:
+            if is_work_day_setting(work_days, cur.weekday()):
+                count += 1
+            cur += timedelta(days=1)
+        return count if today_is_work else count - 1
+
+    # target_day < today
+    count = 0
+    cur = target_day
+    while cur < today:
+        if is_work_day_setting(work_days, cur.weekday()):
+            count += 1
+        cur += timedelta(days=1)
+    return -count
+
+
+async def generate_monthly_schedule(
+    chat_id: int,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+    today: Optional[date] = None
+) -> dict:
+    """
+    1 oylik navbatchilik kalendarini (har bir kun uchun navbatchi + almashtirishlar) hisoblaydi.
+    """
+    ref_today = today or _today_local()
+    target_year = year or ref_today.year
+    target_month = month or ref_today.month
+
+    group = await queries.get_group(chat_id)
+    members = await queries.get_members(chat_id)
+    work_days = (group.get("work_days") if group else None) or "workdays_sat"
+
+    num_days = calendar.monthrange(target_year, target_month)[1]
+    first_str = f"{target_year:04d}-{target_month:02d}-01"
+    last_str = f"{target_year:04d}-{target_month:02d}-{num_days:02d}"
+    overrides = await queries.get_duty_overrides(chat_id, first_str, last_str)
+
+    current_index = ((group.get("current_index") or 0) % len(members)) if members else 0
+    temp_duty_id = group.get("temp_duty_member_id") if group else None
+    temp_duty_type = group.get("temp_duty_type") if group else None
+
+    days_list = []
+    for day_num in range(1, num_days + 1):
+        d = date(target_year, target_month, day_num)
+        d_str = d.strftime("%Y-%m-%d")
+        is_work = is_work_day_setting(work_days, d.weekday())
+
+        base_member = None
+        assigned_member = None
+        is_swapped = False
+        swap_note = ""
+
+        if members and is_work:
+            offset = _workday_offset_from_today(d, ref_today, work_days)
+            if offset is not None:
+                base_member = members[(current_index + offset) % len(members)]
+                assigned_member = base_member
+
+                ov = overrides.get(d_str)
+                if ov:
+                    ov_mem = next((m for m in members if m["id"] == ov["member_id"]), None)
+                    if ov_mem:
+                        assigned_member = ov_mem
+                        is_swapped = True
+                        swap_note = ov.get("note", "") or "Kalendar orqali almashtirilgan"
+                elif d == ref_today and temp_duty_id:
+                    t_mem = next((m for m in members if m["id"] == temp_duty_id), None)
+                    if t_mem:
+                        assigned_member = t_mem
+                        is_swapped = True
+                        swap_note = "1 martalik almashtirish" if temp_duty_type == "swap" else "1 martalik o'tkazish"
+
+        days_list.append({
+            "date": d_str,
+            "day": day_num,
+            "weekday": d.weekday(),
+            "is_today": d == ref_today,
+            "is_past": d < ref_today,
+            "is_workday": is_work,
+            "member_id": assigned_member["id"] if assigned_member else None,
+            "member_name": assigned_member["name"] if assigned_member else None,
+            "member_username": assigned_member.get("username", "") if assigned_member else "",
+            "base_member_id": base_member["id"] if base_member else None,
+            "base_member_name": base_member["name"] if base_member else None,
+            "is_swapped": is_swapped,
+            "swap_note": swap_note,
+        })
+
+    return {
+        "year": target_year,
+        "month": target_month,
+        "today": ref_today.strftime("%Y-%m-%d"),
+        "work_days": work_days,
+        "days": days_list,
+    }
+
+
+async def swap_duty_dates(
+    chat_id: int,
+    date1: str,
+    date2: str,
+    swapped_by: str = "",
+    today: Optional[date] = None
+) -> Tuple[bool, str, Optional[dict]]:
+    """
+    Kalendardagi ikki ish kunining navbatchilarini o'zaro almashtiradi.
+    """
+    try:
+        d1 = date.fromisoformat(date1)
+        d2 = date.fromisoformat(date2)
+    except ValueError:
+        return False, "Noto'g'ri sana formati (YYYY-MM-DD kutilgan).", None
+
+    if date1 == date2:
+        return False, "Ikkita har xil kunni tanlang.", None
+
+    ref_today = today or _today_local()
+    if d1 < ref_today or d2 < ref_today:
+        return False, "O'tib ketgan kunlarni almashtirib bo'lmaydi.", None
+
+    sched1 = await generate_monthly_schedule(chat_id, d1.year, d1.month, today=ref_today)
+    sched2 = (
+        sched1
+        if (d1.year == d2.year and d1.month == d2.month)
+        else await generate_monthly_schedule(chat_id, d2.year, d2.month, today=ref_today)
+    )
+
+    info1 = next((x for x in sched1["days"] if x["date"] == date1), None)
+    info2 = next((x for x in sched2["days"] if x["date"] == date2), None)
+
+    if not info1 or not info2:
+        return False, "Tanlangan kunlar topilmadi.", None
+    if not info1["is_workday"] or not info2["is_workday"]:
+        return False, "Faqat navbatchilik bor ish kunlarini almashtirish mumkin.", None
+    if not info1["member_id"] or not info2["member_id"]:
+        return False, "Tanlangan kunlar uchun navbatchi belgilanmagan.", None
+    if info1["member_id"] == info2["member_id"]:
+        return False, "Bir xil navbatchining kunlarini o'zaro almashtirib bo'lmaydi.", None
+
+    m1_id, m1_name, m1_user = info1["member_id"], info1["member_name"], info1["member_username"]
+    m2_id, m2_name, m2_user = info2["member_id"], info2["member_name"], info2["member_username"]
+
+    note1 = f"{date2} ({m2_name}) bilan almashdi"
+    note2 = f"{date1} ({m1_name}) bilan almashdi"
+    if swapped_by:
+        note1 += f" • {swapped_by}"
+        note2 += f" • {swapped_by}"
+
+    await queries.set_duty_override(chat_id, date1, m2_id, note=note1)
+    await queries.set_duty_override(chat_id, date2, m1_id, note=note2)
+
+    today_str = ref_today.strftime("%Y-%m-%d")
+    if date1 == today_str or date2 == today_str:
+        await queries.clear_temp_duty(chat_id)
+
+    msg = f"🔄 {date1} ({m1_name}) ↔ {date2} ({m2_name}) navbatlari almashtirildi!"
+    return True, msg, {
+        "date1": date1,
+        "date2": date2,
+        "member1": {"id": m1_id, "name": m1_name, "username": m1_user},
+        "member2": {"id": m2_id, "name": m2_name, "username": m2_user},
+    }

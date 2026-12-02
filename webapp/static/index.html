@@ -133,6 +133,38 @@
           </button>
         </section>
 
+        <!-- 1 OYLIK INTERAKTIV KALENDAR VA KUN ALMASHTIRISH -->
+        <section id="duty-calendar-section" class="calendar-card">
+          <div class="calendar-header">
+            <div>
+              <span class="section-title">🗓️ 1 oylik navbatchilik kalendari</span>
+              <p class="calendar-hint">Almashtirish uchun 2 ta kunni ketma-ket bosing</p>
+            </div>
+            <div class="calendar-nav">
+              <button id="btn-cal-prev" class="btn btn-icon" title="Oldingi oy">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+              </button>
+              <span id="cal-month-label" class="cal-month-label">Dekabr 2026</span>
+              <button id="btn-cal-next" class="btn btn-icon" title="Keyingi oy">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="cal-swap-banner" class="cal-swap-banner hidden">
+            <div id="cal-swap-banner-text" class="cal-swap-banner-text"></div>
+            <div class="cal-swap-banner-actions">
+              <button id="btn-cal-reset-date" class="btn btn-sm btn-ghost hidden">↩️ Asliga qaytarish</button>
+              <button id="btn-cal-cancel-swap" class="btn btn-sm btn-secondary">Bekor</button>
+            </div>
+          </div>
+
+          <div class="calendar-weekdays">
+            <span>Du</span><span>Se</span><span>Ch</span><span>Pa</span><span>Ju</span><span>Sh</span><span>Ya</span>
+          </div>
+          <div id="calendar-grid" class="calendar-grid"></div>
+        </section>
+
         <div class="tab-header">
           <span class="section-title">Navbatchilar tartibi (<span id="members-count">0</span>)</span>
           <button id="btn-add-member" class="btn btn-sm btn-primary">
@@ -556,6 +588,23 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" onclick="closeModals()">Bekor qilish</button>
         <button id="btn-confirm-rent-settings" class="btn btn-primary">Saqlash</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Kalendar kunini almashtirish tasdiqlash -->
+  <div id="modal-cal-swap" class="modal-overlay hidden">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title">🔄 Navbat kunini almashtirish</h3>
+        <button class="modal-close" onclick="closeModals()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="cal-swap-summary" class="cal-swap-summary"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModals()">Bekor qilish</button>
+        <button id="btn-confirm-cal-swap" class="btn btn-primary">Tasdiqlash</button>
       </div>
     </div>
   </div>

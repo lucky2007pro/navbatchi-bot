@@ -1509,3 +1509,182 @@ body {
   color: #94a3b8;
   font-size: 0.85rem;
 }
+
+/* ==================== 1 OYLIK NAVBATCHILIK KALENDARI ==================== */
+.calendar-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  margin-bottom: 22px;
+  box-shadow: var(--shadow-card);
+}
+
+.calendar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.calendar-hint {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.calendar-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cal-month-label {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-white);
+  min-width: 112px;
+  text-align: center;
+}
+
+.cal-swap-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: rgba(0, 210, 255, 0.1);
+  border: 1px solid var(--border-accent);
+  flex-wrap: wrap;
+}
+
+.cal-swap-banner-text {
+  font-size: 0.82rem;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.cal-swap-banner-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.calendar-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  margin-bottom: 6px;
+  text-align: center;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+
+.cal-cell-empty {
+  min-height: 54px;
+}
+
+.cal-cell {
+  min-height: 56px;
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card-inner);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: var(--ease-smooth);
+  text-align: center;
+  overflow: hidden;
+}
+
+.cal-cell:hover:not(.is-past):not(.is-off) {
+  border-color: var(--accent-cyan);
+  background: var(--bg-card-hover);
+  transform: translateY(-1px);
+}
+
+.cal-cell.is-today {
+  border-color: var(--accent-cyan);
+  box-shadow: var(--accent-glow-sm);
+  background: rgba(0, 210, 255, 0.08);
+}
+
+.cal-cell.is-selected {
+  border-color: var(--color-amber);
+  background: rgba(245, 158, 11, 0.16);
+  box-shadow: var(--amber-glow);
+}
+
+.cal-cell.is-swapped {
+  border-color: rgba(139, 92, 246, 0.55);
+  background: rgba(139, 92, 246, 0.12);
+}
+
+.cal-cell.is-past {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.cal-cell.is-off {
+  opacity: 0.35;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: default;
+}
+
+.cal-day-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.cal-cell.is-today .cal-day-top {
+  color: var(--accent-cyan);
+}
+
+.cal-member-name {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.cal-cell.is-off .cal-member-name {
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.cal-swap-summary {
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+  background: var(--bg-card-inner);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
